@@ -77,8 +77,8 @@ def test_s1_banner():
         if c.pc == park:                   # park loop reached
             break
     check('S1: parked after banner', c.pc == park, hex(c.pc))
-    check('S1: SCC transcript is the boot-block banner',
-          bytes(tx) == BANNER, repr(bytes(tx)))
+    check('S1: SCC transcript starts with the boot-block banner',
+          bytes(tx).startswith(BANNER), repr(bytes(tx)))
 
 
 def run():

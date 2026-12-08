@@ -126,7 +126,10 @@ def _parse_operand(text):
         except AsmError:
             return AddrIdx(base, _reg_num(inner))
     if low.startswith('r'):
-        return Reg(_reg_num(text), _reg_kind(text))
+        try:
+            return Reg(_reg_num(text), _reg_kind(text))
+        except AsmError:
+            pass                        # label starting with 'r'
     return Addr(text)
 
 
@@ -415,9 +418,11 @@ def _encode(kit, handler, ops, labels, instr_addr):
     return words
 
 
-def _is_const(expr, labels):
+def _is_const(expr, labels=None):
+    """True for pure numeric expressions only (labels never count), so the
+    short/long DA decision is identical in pass 1 and pass 2."""
     try:
-        _resolve(expr, labels)
+        _resolve(expr, {})
         return True
     except AsmError:
         return False
@@ -449,8 +454,11 @@ def _instr_size(kit, handler, ops, labels):
 
 
 def _addr_words(op, labels):
-    if not _is_const(op.expr, labels):
-        return [0x8000, 0x0000]         # forward label: reserve long DA
+    if not _is_const(op.expr):
+        try:
+            return _da_words(_resolve(op.expr, labels), True)
+        except AsmError:
+            return [0x8000, 0x0000]     # pass 1: forward label reserves long
     v = _resolve(op.expr, labels)
     return _da_words(v, op.force_long)
 
@@ -538,6 +546,8 @@ class Assembler:
                 if mnem in _IO_MNEMS:
                     ops = [Imm(o.expr) if isinstance(o, Addr) else o
                            for o in ops]        # ports, not memory addrs
+                if mnem == 'ret' and not ops:
+                    ops = [Cc('AL')]            # bare ret = ret AL [C: opmap]
                 hint = None
                 if any(isinstance(o, Imm) for o in ops):
                     hint = 16
