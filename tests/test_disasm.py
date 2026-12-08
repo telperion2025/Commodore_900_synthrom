@@ -31,7 +31,7 @@ def test_vectors():
         (kit.asm('Z21_0000_dddd_imm16', d=7), 0xBEEF, 'ld      rd,imm16'),
         (kit.asm('Z01_ssN0_dddd', s=2, d=4), None, 'add     rd,@rs'),
         (kit.asm('Z9E_0000_cccc', c=8), None, 'ret     cc'),
-        (kit.asm('ZE_cccc_dsp8', c=8), None, 'jr      cc,dsp8'),
+        (kit.asm('ZE_cccc_dsp8', c=8, dsp=0), None, 'jr      cc,dsp8'),
         (kit.asm('Z3B_ssss_0110_imm16', s=3), 0x0500, 'out     imm16,rs'),
     ]
     for w1, w2, mnem in vectors:

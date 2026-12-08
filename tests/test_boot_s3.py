@@ -73,17 +73,17 @@ def test_s3():
     check('S3: chain READ lba 16', any(e[0] == 'hd' and e[1] == 0x08
                                        and e[2] == 16 for e in log),
           str(log[:8]))
-    # [C: real-ROM boot command log, captured 2026-12-08]: after the boot
-    # block the ROM reads lba 25, 16, then 112 single-sector reads of
-    # lba 1232..1353 (table order), all n=1 DMA 0x080400.
+    # [C: real-ROM boot command log, captured 2026-12-08, docs/03]: after
+    # the boot block the ROM reads lba 25, 16, then 121 single-sector
+    # reads in load-table order 1242, 1234..1241, 1243, 1232, 1244..1353,
+    # all n=1 DMA 0x080400.
     chain = [e for e in log if e[0] == 'hd' and e[1] == 0x08 and e[2] >= 1232]
-    check('S3: 112 kernel-sector reads, all DMA 0x080400',
-          len(chain) == 112 and all(e[3] == 1 and e[4] == 0x080400
-                                    for e in chain),
+    expected_chain = ([1242] + list(range(1234, 1242)) + [1243, 1232]
+                      + list(range(1244, 1354)))
+    check('S3: 121 kernel-sector reads, all DMA 0x080400, table order',
+          [e[2] for e in chain] == expected_chain
+          and all(e[3] == 1 and e[4] == 0x080400 for e in chain),
           'got %d' % len(chain))
-    check('S3: kernel sector set = lba 1232..1343',
-          chain and sorted(e[2] for e in chain) == list(range(1232, 1344)),
-          str(sorted(e[2] for e in chain)[:5] if chain else []))
     text = board.scc_console.text()
     check('S3: ROM banner on SCC',
           'Commodore C900 diagnostics V1.0 (6/14/85)' in text, repr(text[:80]))

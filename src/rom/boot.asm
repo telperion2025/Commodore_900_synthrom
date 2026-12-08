@@ -1,6 +1,7 @@
-; Synthetic Commodore 900 boot ROM - stage S2 (docs/02 section 4):
+; Synthetic Commodore 900 boot ROM - stage S4 (docs/02 section 4):
 ; S1 (PSA + reset + SCC init + banner) plus RAM sizing, Z8010 MMU setup,
-; keyboard enable and CRTC (HD6845) init.
+; keyboard enable, CRTC (HD6845) init, and the Coherent disk boot with
+; the boot-block load-table walk (docs/03).
 ;
 ; Console ports [C: docs/07 section 5]: status 0x0101 (bit 1 = TX ready),
 ; data 0x0111; SCC WRn select via WR0 at 0x0101 then value at 0x0101.
@@ -39,14 +40,22 @@ reset:
 park:
         jr AL, park
 
-; --- disk_boot: PDMAC chain-load of Coherent [C: docs/07 sections 13-14].
+; --- disk_boot: PDMAC chain-load of Coherent [C: docs/07 sections 13-14,
+; real-ROM command log + RAM map, docs/03].
 ; Command block at physical 0x080000 (hd) / +0x10 (fd); doorbell = any
 ; nonzero write to 0x0500-0x05FF; completion byte at cb+0x0C (0xFF armed).
 ; Sequence: fd READ lba 2 (0x92, no floppy), hd 0x0C, hd READ lba 2
-; (boot block -> 0x080400, signature 00 80 00 00), then chain-load
-; reads lba 25, lba 16 and lba 1232..1343 single-sector -> 0x080520,
-; then map segment 0x30 to physical 0x80000 and enter the kernel at
-; logical 0x300c8c with FCW 0xd000.
+; (boot block -> 0x080400, signature 00 80 00 00), then load_kernel:
+; hd READ lba 25 (root dir) -> find "coherent" -> inode sector
+; lba 2+(ino-1)/8 -> 11 block slots (u16 LE, 3-byte stride from byte
+; 13) -> indirect block (slot 10) read first, then nonzero direct
+; slots, then nonzero u16-LE indirect entries (112 reads [C: pinned]);
+; slot[0] is copied to 0x80000 (kernel entry block), the indirect
+; block is read but not copied, and chain blocks i>=2 are copied from
+; 0x080400 to 0x805D0+(i-2)*0x200 [C: real-boot RAM map].
+; Finally install the real ROM's kernel-entry MMU table + register
+; state [C: real-ROM entry snapshot] and enter the kernel at logical
+; 0x300000 with FCW 0xc058.
 disk_boot:
         ld r0, #0x08            ; fd READ lba 2 -> 0x080400
         ld r1, #2
@@ -91,7 +100,7 @@ disk_boot:
         ldb r14b, @r8
         testb r14b
         jp NE, park
-        ld r0, #0x08            ; hd READ lba 25 -> 0x080400
+        ld r0, #0x08            ; hd READ lba 25 (root dir) -> 0x080400
         ld r1, #25
         ld r6, #0
         ld r2, #1
@@ -100,56 +109,275 @@ disk_boot:
         ld r5, #0x08
         ld r7, #0
         call issue
-        ld r0, #0x08            ; hd READ lba 16 -> 0x080400
-        ld r1, #16
-        ld r6, #0
-        ld r2, #1
-        ld r3, #0x00
-        ld r4, #0x04
-        ld r5, #0x08
-        ld r7, #0
-        call issue
-        ld r1, #0xD0             ; 112 single-sector reads lba 1232..1343,
-        ld r6, #0x04             ; all to the buffer at 0x080400
-        ld r10, #112             ; [C: real-ROM command log]
-chain:
+        call load_kernel
+        call mmu_kernel         ; full MMU table as at real-ROM kernel entry [C]
+        ld r3, #0xC058
+        ldctl fcw, r3           ; FCW at real-ROM kernel entry [C]
+        ld r0, #0x0030          ; register state at real-ROM kernel entry [C]
+        ld r1, #0x0800
+        ld r2, #0x3000
+        ld r3, #0x0000
+        ld r4, #0x0900
+        ld r5, #0xFFFF
+        ld r6, #0x0100
+        ld r7, #0x1258
+        ld r8, #0x029E
+        ld r9, #0x00E0
+        ld r10, #0x0100
+        ld r11, #0x1240
+        ld r12, #0x00CE
+        ld r13, #0x119A
+        ld r14, #0x3F00
+        ld r15, #0x1190
+        jp AL, 0x300000         ; enter Coherent at logical 0x30:0000 [C]
+        ret                     ; not reached
+
+; --- load_kernel: structural boot-block load-table walk [C: docs/03].
+; Dir sector (lba 25) already in the 0x080400 buffer.  Finds the
+; "coherent" dir entry (u16 LE inode + 14-byte NUL-padded name, 16-byte
+; entries), reads its inode sector lba 2+(ino-1)/8 at offset
+; ((ino-1)%8)*64, then walks the 11 block slots (u16 LE at byte 13+3i):
+; slot 10 (indirect block) read first, then direct slots 0..9 (zeros
+; skipped), then the indirect list (u16 LE entries, zeros skipped,
+; 112 reads [C: pinned from the real-ROM command log]).  Persistent
+; state across issue calls lives in r10-r13/rr12 and rr2 (saved on the
+; stack around read_hd); r0-r9 are scratch.  Scratch in seg 15 (never
+; touched by chain copies): 0x0F0000 = inode copy, 0x0F0100 = indirect
+; list.
+load_kernel:
+        lda rr12, 0x0805D0      ; dest pointer for chain blocks i>=2 [C]
+        lda rr2, 0x080400       ; dir entry base
+        ld r11, #32             ; entries per dir sector
+dir_loop:
+        ld r8, r2
+        ld r9, r3
+        ld r0, #2
+        add r9, r0              ; rr8 = entry name (entry+2)
+        lda rr6, kern_name
+        ld r10, #8
+name_cmp:
+        ld r0, #0
+        ld r1, #0
+        ldb r8b, @r8
+        ldb r9b, @r6
+        cp r0, r1
+        jr NE, dir_next
+        inc r9, #1
+        inc r7, #1
+        dec r10, #1
+        jr NE, name_cmp
+        jr AL, dir_found
+dir_next:
+        ld r0, #16
+        add r3, r0              ; rr2 -> next entry
+        dec r11, #1
+        jr NE, dir_loop
+        jp AL, park             ; "coherent" not found: visible hang
+dir_found:
+        ld r8, r2
+        ld r9, r3
+        ld r0, #0
+        ldb r8b, @r8            ; inode lo byte
+        ld r10, r0
+        inc r9, #1
+        ld r0, #0
+        ldb r8b, @r8            ; inode hi byte
+        sla r0, #8
+        or r10, r0              ; r10 = inode number
+        dec r10, #1
+        ld r1, r10
+        ld r0, #0
+        ld r2, #8
+        div rr0, r2             ; r1 = (ino-1)/8, r0 = (ino-1)%8
+        ld r10, r0              ; issue clobbers r0-r9: save remainder
+        inc r1, #2              ; inode sector lba
+        call read_hd
+        ld r0, r10
+        sla r0, #6              ; r0 = inode offset in sector
+        lda rr8, 0x080400
+        add r9, r0              ; rr8 = inode in the 0x080400 buffer
+        lda rr2, 0x0F0000       ; copy the 64-byte inode to seg-15 scratch
+        ld r10, #32
+icopy:
+        ld r0, @r8
+        ld @r2, r0
+        inc r9, #2
+        inc r3, #2
+        dec r10, #1
+        jr NE, icopy
+        lda rr2, 0x0F0000
+        ld r0, #43              ; byte 13 + 3*10 = slot 10 (indirect)
+        add r3, r0              ; rr2 = &slot[10]
+        call get_u16le          ; r1 = indirect block lba
+        call read_hd
+        lda rr2, 0x0F0100       ; keep the indirect list in seg-15 scratch
+        lda rr8, 0x080400       ; (the 0x080400 buffer is reused by reads)
+        ld r10, #256
+ind_save:
+        ld r0, @r8
+        ld @r2, r0
+        inc r9, #2
+        inc r3, #2
+        dec r10, #1
+        jr NE, ind_save
+        ; indirect block is read but not copied [C: real-boot RAM map]
+        lda rr2, 0x0F0000
+        ld r0, #13
+        add r3, r0              ; rr2 = &slot[0]
+        ld r11, #10
+dslot_loop:
+        call get_u16le          ; r1 = slot value, rr2 -> slot+1
+        ld r0, #2
+        add r3, r0              ; rr2 -> next slot (3-byte stride)
+        cp r1, #0
+        jr E, dslot_next
+        push @r14, r2           ; keep slot ptr across read_hd
+        push @r14, r3
+        call read_hd
+        pop r3, @r14
+        pop r2, @r14
+        ld r0, #10
+        cp r11, r0
+        jr NE, dslot_norm
+        push @r14, r2           ; slot[0] (kernel entry block): save the
+        push @r14, r3           ; buffer to seg-15 scratch; copied to
+        lda rr2, 0x0F0400       ; 0x7FFD0 after the chain (later CB
+        lda rr8, 0x080400       ; writes hit 0x80000)
+        ld r10, #256
+ientry_save:
+        ld r0, @r8
+        ld @r2, r0
+        inc r9, #2
+        inc r3, #2
+        dec r10, #1
+        jr NE, ientry_save
+        pop r3, @r14
+        pop r2, @r14
+        jr AL, dslot_next
+dslot_norm:
+        call copy_block
+dslot_next:
+        dec r11, #1
+        jr NE, dslot_loop
+        lda rr2, 0x0F0100       ; indirect list = seg-15 scratch copy
+        ld r10, #256            ; entry count
+        ld r11, #112            ; reads remaining [C: pinned]
+ind_loop:
+        call get_u16le          ; r1 = entry, rr2 -> entry+1
+        ld r0, #1
+        add r3, r0              ; rr2 -> next entry (u16, 2-byte stride)
+        cp r1, #0
+        jr E, ind_next
+        push @r14, r2           ; keep entry ptr across read_hd
+        push @r14, r3
+        call read_hd
+        pop r3, @r14
+        pop r2, @r14
+        call copy_block
+        dec r11, #1
+        jr E, ind_done
+ind_next:
+        dec r10, #1
+        jr NE, ind_loop
+ind_done:
+        ; finalize: 0x80000..0x805CF = zeros, then entry block -> 0x7FFD0
+        ; (entry stub lands at 0x80000) [C: real-boot RAM map]
+        lda rr2, 0x080000
+        ld r10, #0x2E8
+izero:
+        ld r0, #0
+        ld @r2, r0
+        inc r3, #2
+        dec r10, #1
+        jr NE, izero
+        lda rr2, 0x0F0430       ; entry block bytes 0x30.. -> 0x80000
+        lda rr12, 0x080000      ; (phys below 0x80000 is not populated RAM)
+        ld r11, #0xE8           ; 0x1D0 bytes = 232 words
+icopy2:
+        ld r0, @r2
+        ld @r12, r0
+        inc r3, #2
+        inc r13, #2
+        dec r11, #1
+        jr NE, icopy2
+        ret
+
+; --- read_hd: r1 = lba, single-sector hd READ into 0x080400
+; (issue takes lba lo from r1 and lba mid from r6: split r1 first)
+read_hd:
+        ld r2, #0
+        ld r3, r1
+        ld r0, #0x100
+        div rr2, r0             ; r3 = lba>>8, r2 = lba&0xFF
+        ld r6, r3
+        ld r1, r2
         ld r0, #0x08
         ld r2, #1
         ld r3, #0x00
         ld r4, #0x04
         ld r5, #0x08
         ld r7, #0
-        push @r14, r1           ; save lba lo
-        push @r14, r6           ; save lba mid
         call issue
-        pop r6, @r14
-        pop r1, @r14
-        inc r1, #1              ; next lba, byte-carry into mid
-        ld r7, r1
-        cp r7, #0x100
-        jr LT, chain_next
-        ld r1, #0
-        inc r6, #1
-chain_next:
-        dec r10, #1
-        jr NE, chain
-        ; map segment 0x30 -> physical 0x80000 (base = 0x80 << 8)
-        ld r3, #0x30
-        soutb 0x01FC, r11b
+        ret
+
+; --- get_u16le: u16 LE at @rr2 -> r1 (clobbers r0, r8b; rr2 -> +1)
+get_u16le:
+        ld r0, #0
+        ldb r8b, @r2
+        ld r1, r0
+        inc r3, #1
+        ld r0, #0
+        ldb r8b, @r2
+        sla r0, #8
+        or r1, r0
+        ret
+
+; --- copy_block: 0x200 bytes from 0x080400 to @rr12, rr12 += 0x200
+; (preserves r11 across the loop)
+copy_block:
+        push @r14, r11
+        lda rr8, 0x080400
+        ld r11, #256
+cpy:
+        ld r0, @r8
+        ld @r12, r0
+        inc r9, #2
+        inc r13, #2
+        dec r11, #1
+        jr NE, cpy
+        pop r11, @r14
+        ret
+
+; --- mmu_kernel: program the full 64-segment MMU table observed at
+; real-ROM kernel entry [C] (mmu_tab at 0x700: per segment 4 bytes
+; base-hi, base-lo, limit, attr), then mode = MSEN|TRNS.
+mmu_kernel:
+        lda rr4, mmu_tab
+        ld r2, #0
+mk_loop:
+        ld r3, r2
+        soutb 0x01FC, r11b       ; SAR = seg
         ld r3, #0
-        soutb 0x20FC, r11b
-        ld r3, #0x80
-        soutb 0x08FC, r11b      ; base high = 0x80
-        ld r3, #0
-        soutb 0x08FC, r11b      ; base low = 0
-        ld r3, #0xFF
-        soutb 0x09FC, r11b      ; limit
-        ld r3, #0
-        soutb 0x0AFC, r11b      ; attr
-        ld r3, #0xD000          ; FCW = SEG|SN|VIE [C: kernel start state]
-        ldctl fcw, r3
-        jp AL, 0x300C8C         ; enter Coherent at logical 0x30:0xc8c
-        ret                     ; not reached
+        soutb 0x20FC, r11b       ; DSC = 0
+        ldb r6b, @r4
+        inc r5, #1
+        soutb 0x08FC, r6b        ; base high
+        ldb r6b, @r4
+        inc r5, #1
+        soutb 0x08FC, r6b        ; base low
+        ldb r6b, @r4
+        inc r5, #1
+        soutb 0x09FC, r6b        ; limit
+        ldb r6b, @r4
+        inc r5, #1
+        soutb 0x0AFC, r6b        ; attr
+        inc r2, #1
+        ld r3, #0x40
+        cp r2, r3
+        jr LT, mk_loop
+        ld r3, #0xC0
+        soutb 0x00FC, r11b       ; mode = MSEN|TRNS
+        ret
 
 ; --- issue: one PDMAC command.  in: r0=opcode, r1=lba lo, r6=lba mid,
 ; r2=bcnt, r3=dma lo, r4=dma mid, r5=dma hi, r7=fd flag (0=hd, 1=fd).
@@ -291,8 +519,9 @@ prdone:
         ret
 
 ; --- mmu_setup: descriptor seg 0 = identity base 0 limit 0x7F;
-;     seg 1 = base 0x68 (phys 0x6800) limit 0x17; segs 8..23 identity
-;     limit 0xFF (1 MB DRAM); then mode = MSEN|TRNS
+;     seg 1 = base 0x68 (phys 0x6800) limit 0x17; segs 2..23 identity
+;     limit 0xFF (1 MB DRAM; seg 7 needed for the 0x7FFD0 entry block);
+;     then mode = MSEN|TRNS
 ;     [C: docs/07 sections 2+4, docs/06 section 5]
 mmu_setup:
         ld r3, #0
@@ -315,7 +544,7 @@ mmu_setup:
         soutb 0x09FC, r11b         ; limit = 0x17
         ld r3, #0
         soutb 0x0AFC, r11b         ; attr = 0
-        ld r2, #8
+        ld r2, #2
 mloop:
         soutb 0x01FC, r10b         ; SAR = seg
         ld r3, #0
@@ -359,7 +588,9 @@ cloop:
         out 0x0418, r3
         ret
 
-        org 0x400
+        org 0x600
+kern_name:
+        ascii "coherent"
 banner1:
         ascii "Commodore C900 diagnostics V1.0 (6/14/85)"
         db 13, 10, 0
@@ -373,3 +604,14 @@ crtc_tab:
         db 0,0x61, 1,0x50, 2,0x52, 3,0x0F, 4,0x19, 5,0x06
         db 6,0x19, 7,0x19, 8,0x02, 9,0x0D, 10,0x0B, 11,0x0C
         db 12,0, 13,0, 14,0, 15,0
+
+        org 0x700
+mmu_tab:
+        db 0x00,0x00,0xFF,0x80, 0x17,0xE4,0xFF,0xC0, 0x02,0x00,0xFF,0x00, 0x03,0x00,0xFF,0x00, 0x04,0x00,0xFF,0x00, 0x05,0x00,0xFF,0x00, 0x06,0x00,0xFF,0x00, 0x07,0x00,0xFF,0x00
+        db 0x08,0x00,0xFF,0xC0, 0x09,0x00,0xFF,0xC0, 0x0A,0x00,0xFF,0xC0, 0x0B,0x00,0xFF,0xC0, 0x0C,0x00,0xFF,0xC0, 0x0D,0x00,0xFF,0xC0, 0x0E,0x00,0xFF,0xC0, 0x0F,0x00,0xFF,0xC0
+        db 0x10,0x00,0xFF,0xC0, 0x11,0x00,0xFF,0xC0, 0x12,0x00,0xFF,0xC0, 0x13,0x00,0xFF,0xC0, 0x14,0x00,0xFF,0xC0, 0x15,0x00,0xFF,0xC0, 0x16,0x00,0xFF,0xC0, 0x17,0x00,0xFF,0xC0
+        db 0x18,0x00,0xFF,0xC0, 0x19,0x00,0xFF,0x00, 0x1A,0x00,0xFF,0x00, 0x1B,0x00,0xFF,0x00, 0x1C,0x00,0xFF,0x00, 0x1D,0x00,0xFF,0x00, 0x1E,0x00,0xFF,0x00, 0x1F,0x00,0xFF,0x00
+        db 0x20,0x00,0xFF,0x00, 0x21,0x00,0xFF,0x00, 0x22,0x00,0xFF,0x00, 0x23,0x00,0xFF,0x00, 0x24,0x00,0xFF,0x00, 0x25,0x00,0xFF,0x00, 0x26,0x00,0xFF,0x00, 0x27,0x00,0xFF,0x00
+        db 0x28,0x00,0xFF,0x00, 0x29,0x00,0xFF,0x00, 0x2A,0x00,0xFF,0x00, 0x2B,0x00,0xFF,0x00, 0x2C,0x00,0xFF,0x00, 0x2D,0x00,0xFF,0x00, 0x2E,0x00,0xFF,0x00, 0x2F,0x00,0xFF,0x00
+        db 0x08,0x00,0xFF,0x03, 0x08,0xE0,0xFF,0x02, 0x32,0x00,0xFF,0x00, 0x33,0x00,0xFF,0x00, 0x34,0x00,0xFF,0x00, 0x35,0x00,0xFF,0x00, 0x36,0x00,0xFF,0x00, 0x37,0x00,0xFF,0xC0
+        db 0x38,0x00,0xFF,0x00, 0x39,0x00,0xFF,0x00, 0x3A,0x00,0xFF,0x00, 0x3B,0x00,0xFF,0x00, 0x3C,0x00,0xFF,0x00, 0x3D,0x00,0xFF,0x00, 0x3E,0x00,0xFF,0xC0, 0x17,0xE4,0xFF,0xC0
