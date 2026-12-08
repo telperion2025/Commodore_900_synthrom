@@ -41,17 +41,33 @@ Kernel parks in HALT at 0x300fc2.
   decode in the inode remains [TBD]].
 
 ## 3. Empirical block→destination map [C: exact 512-byte matches in the
-real boot's RAM at kernel entry]
+real boot's RAM at kernel entry, re-verified byte-exact at S5]
 
 - slot[0] (lba 1234) is copied so its bytes 0x30.. land at 0x80000
   (the entry stub `34 02 08 58 1e 28` lives at sector offset 0x30);
   i.e. copy base 0x7FFD0 — only 0x80000+ is populated RAM.
 - the indirect block (1242) is read but **not** copied into the load area.
 - chain reads i≥2 (1235, 1236, …, 1353) land at `0x805D0 + (i-2)*0x200`
-  (exact 512/512 for i=2..109; the real ROM's overlapping forward copy
-  from the 0x080400 buffer leaves partial tails at i=110+).
-- at the end the ROM leaves 0x80000..0x805CF as: entry stub at 0x80000,
-  zeros elsewhere (the 0x080400 read buffer is cleared).
+  for i=2..109 (exact 512/512 each, including i=2 at 0x805D0 — the real
+  ROM copies that one cleanly despite the 0x080400 buffer overlap).
+- **chain-tail hole**: after offset 0xCE of the block landing at 0x8DDD0
+  (chain i=110, lba 1343) the destination stream skips 0x162 bytes:
+  bytes 0xCE..0x1FF of that block land at 0x8E000..0x8E131, and blocks
+  i=111..119 (1344..1352) land at `0x8E132 + (i-111)*0x200`.  The first
+  kernel read that observes this is phys 0x8E000 (seg 0x31:0) at kernel
+  pc 0x3022da — real 0x30 vs 0x00 without the hole [C: lockstep
+  read-stream diff].  [TBD] structural decode of the 0x162 hole from the
+  load table (the walk at 0x1206..0x1214 does `ldl rrd,@rs; add rd,rs`,
+  i.e. per-entry destination increments from a table).
+- the last chain block (i=120, lba 1353) is **truncated**: only its
+  first 0x18A bytes land (at 0x8F332); the tail stays zero [C: file size
+  from the inode].
+- at the end the ROM leaves 0x80000..0x805FF as: entry stub at 0x80000,
+  zeros elsewhere (the whole 0x080400 read buffer incl. the 0x805D0
+  tail is cleared), the seg-15 scratch (0x0F0000..0x0F05FF) cleared,
+  the RAM-probe cells at segment bases 0x90000..0x170000 zeroed, and the
+  ROM stack remnants at top of seg 15 (0xFFF00..0xFFFFF) plus the seg
+  0x10 base cell zeroed.
 
 ## 4. ROM code map [C: pc histogram between boot-block read and entry]
 
@@ -83,20 +99,36 @@ mode 0xc0 (MSEN|TRNS); per segment base/limit/attr:
 `boot.asm` reproduces this table verbatim (`mmu_tab` at 0x700) plus the
 entry register/FCW state above.
 
-## 6. What S4 does / remaining [TBD]
+## 6. S5: entry-state replication — DONE (kernel boots identically)
 
 `boot.asm` `load_kernel` implements the structural walk: dir scan →
 inode → slots → indirect (read order exactly as section 1), copies per
-section 3, then installs the section-5 state and enters at 0x300000.
-The synthetic ROM's PDMAC command log is byte-identical to the real
-ROM's ROM-issued entries and the kernel starts booting along the
-identical pc path (verified equal for the first 545 seg-0x30 pcs).
+section 3 (incl. the chain-tail hole, the truncated last block, the
+clean backward copy of the 0x805D0 block, and the buffer/probe/scratch
+zeroing), then `mmu_kernel` installs the section-5 MMU table and
+`install_parms` copies the two RAM-resident blocks observed at real-ROM
+entry [C: real-ROM entry snapshot]:
 
-[TBD] full kernel banner + idle park additionally requires the real
-ROM's RAM-resident data and device-test side effects, observed at
-entry: a ~4 KB parameter block in seg 1 (phys 0x17E400+, first words
-`01 00 17 f0 00 00 01 00 ...`, written by ROM code at 0x10a), a 256-entry
-u16 vector table at phys 0xC0000, zeroed RAM-probe cells at each segment
-base, and CIO/SCC register state left by the ROM's diagnostics. The
-kernel's first divergent read is `ldl rr0,@r4` at logical 0x3022d8
-(seg 1:0). Replicating these is the next milestone.
+- 256-entry u16 vector table at phys 0xC0000 (first entries
+  `57 7a 57 b5 57 f0 58 2b ...`), embedded as `vt_data`;
+- seg-1 parameter block at phys 0x17E400..0x17FC2B (0x182C bytes, first
+  words `01 00 17 f0 00 00 01 00 00 76 01 00 ...`), embedded as
+  `param_data`.  [TBD] both are embedded verbatim; deriving them
+  structurally from the ROM's diagnostics remains open.
+
+Verified [C: S5 gate, tests/test_boot_s5.py]: entry RAM phys
+0x80000..0x180000 is byte-identical to the real ROM's; the lockstep
+read-stream diff from kernel entry shows zero divergent reads; the full
+PDMAC command log (128 entries) is identical; the SCC output from
+"Coherent (914K, 10752) Version 0.7.2" onward is byte-identical; both
+park in HALT at logical 0x300fc2.
+
+Remaining [TBD] (ROM-side only, no kernel impact on the server config):
+the real ROM's diagnostics print `CIO1 (U78) / CIO2 (U66) / SCC (U74)
+register test: OK`, `MMU (U2) test: OK`, `Automatic boot in progress`,
+and leave the CIOs/MMU SIO out of reset with programmed register files
+(CIO1: ports 1,3,5,...,87 — see the I/O write census at pc 0x226/0x3efc/
+0xc20; CIO2/MMU SIO: odd ports 0x81..0xDF zeroed, MICR write clears the
+reset latch). The kernel does not read these before its first device
+use, so the boot is unaffected; replicating the diagnostic phase is the
+next milestone for full SCC-output parity.
