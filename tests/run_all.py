@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""run_all.py - synthrom test runner (house print format:
+'<suite>: <n> pass, <n> fail'). Exits nonzero on any failure."""
+
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import test_assembler  # noqa: E402
+
+
+def main():
+    rc = test_assembler.run()
+    return rc
+
+
+if __name__ == '__main__':
+    sys.exit(main())
