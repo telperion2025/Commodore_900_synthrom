@@ -35,8 +35,163 @@ reset:
         call mmu_setup
         call kbd_enable
         call crtc_init
+        call disk_boot
 park:
         jr AL, park
+
+; --- disk_boot: PDMAC chain-load of Coherent [C: docs/07 sections 13-14].
+; Command block at physical 0x080000 (hd) / +0x10 (fd); doorbell = any
+; nonzero write to 0x0500-0x05FF; completion byte at cb+0x0C (0xFF armed).
+; Sequence: fd READ lba 2 (0x92, no floppy), hd 0x0C, hd READ lba 2
+; (boot block -> 0x080400, signature 00 80 00 00), then chain-load
+; reads lba 25, lba 16 and lba 1232..1343 single-sector -> 0x080520,
+; then map segment 0x30 to physical 0x80000 and enter the kernel at
+; logical 0x300c8c with FCW 0xd000.
+disk_boot:
+        ld r0, #0x08            ; fd READ lba 2 -> 0x080400
+        ld r1, #2
+        ld r6, #0
+        ld r2, #1
+        ld r3, #0x00
+        ld r4, #0x04
+        ld r5, #0x08
+        ld r7, #1
+        call issue
+        ld r0, #0x0C            ; hd SetDriveParams, dma 0x080400
+        ld r1, #0
+        ld r6, #0
+        ld r2, #1
+        ld r3, #0x00
+        ld r4, #0x04
+        ld r5, #0x08
+        ld r7, #0
+        call issue
+        ld r0, #0x08            ; hd READ lba 2 (boot block) -> 0x080400
+        ld r1, #2
+        ld r6, #0
+        ld r2, #1
+        ld r3, #0x00
+        ld r4, #0x04
+        ld r5, #0x08
+        ld r7, #0
+        call issue
+        lda rr8, 0x080400       ; validate boot-block signature
+        ldb r14b, @r8
+        testb r14b
+        jp NE, park
+        inc r9, #1
+        ldb r14b, @r8
+        cp r6, #0x80
+        jp NE, park
+        inc r9, #1
+        ldb r14b, @r8
+        testb r14b
+        jp NE, park
+        inc r9, #1
+        ldb r14b, @r8
+        testb r14b
+        jp NE, park
+        ld r0, #0x08            ; hd READ lba 25 -> 0x080400
+        ld r1, #25
+        ld r6, #0
+        ld r2, #1
+        ld r3, #0x00
+        ld r4, #0x04
+        ld r5, #0x08
+        ld r7, #0
+        call issue
+        ld r0, #0x08            ; hd READ lba 16 -> 0x080400
+        ld r1, #16
+        ld r6, #0
+        ld r2, #1
+        ld r3, #0x00
+        ld r4, #0x04
+        ld r5, #0x08
+        ld r7, #0
+        call issue
+        ld r1, #0xD0             ; 112 single-sector reads lba 1232..1343,
+        ld r6, #0x04             ; all to the buffer at 0x080400
+        ld r10, #112             ; [C: real-ROM command log]
+chain:
+        ld r0, #0x08
+        ld r2, #1
+        ld r3, #0x00
+        ld r4, #0x04
+        ld r5, #0x08
+        ld r7, #0
+        push @r14, r1           ; save lba lo
+        push @r14, r6           ; save lba mid
+        call issue
+        pop r6, @r14
+        pop r1, @r14
+        inc r1, #1              ; next lba, byte-carry into mid
+        ld r7, r1
+        cp r7, #0x100
+        jr LT, chain_next
+        ld r1, #0
+        inc r6, #1
+chain_next:
+        dec r10, #1
+        jr NE, chain
+        ; map segment 0x30 -> physical 0x80000 (base = 0x80 << 8)
+        ld r3, #0x30
+        soutb 0x01FC, r11b
+        ld r3, #0
+        soutb 0x20FC, r11b
+        ld r3, #0x80
+        soutb 0x08FC, r11b      ; base high = 0x80
+        ld r3, #0
+        soutb 0x08FC, r11b      ; base low = 0
+        ld r3, #0xFF
+        soutb 0x09FC, r11b      ; limit
+        ld r3, #0
+        soutb 0x0AFC, r11b      ; attr
+        ld r3, #0xD000          ; FCW = SEG|SN|VIE [C: kernel start state]
+        ldctl fcw, r3
+        jp AL, 0x300C8C         ; enter Coherent at logical 0x30:0xc8c
+        ret                     ; not reached
+
+; --- issue: one PDMAC command.  in: r0=opcode, r1=lba lo, r6=lba mid,
+; r2=bcnt, r3=dma lo, r4=dma mid, r5=dma hi, r7=fd flag (0=hd, 1=fd).
+; Byte-register aliases: r8b..r15b = low bytes of r0..r7.
+issue:
+        lda rr8, 0x080000       ; CB base: physical 0x080000 = seg 8 off 0
+        test r7
+        jr E, iss_base
+        ld r7, #0x10
+        add r9, r7              ; floppy block at cb+0x10
+iss_base:
+        ldb @r8, r8b            ; [0] opcode
+        inc r9, #1
+        ld r7, #0
+        ldb @r8, r15b           ; [1] lba bits 16-20 = 0
+        inc r9, #1
+        ldb @r8, r14b           ; [2] lba mid
+        inc r9, #1
+        ldb @r8, r9b            ; [3] lba lo
+        inc r9, #1
+        ldb @r8, r10b           ; [4] block count
+        inc r9, #1
+        ldb @r8, r15b           ; [5] = 0
+        inc r9, #1
+        ldb @r8, r13b           ; [6] dma hi
+        inc r9, #1
+        ldb @r8, r12b           ; [7] dma mid
+        inc r9, #1
+        ldb @r8, r11b           ; [8] dma lo
+        inc r9, #1
+        inc r9, #1
+        inc r9, #1
+        inc r9, #1              ; skip [9..11]
+        ld r7, #0xFF
+        ldb @r8, r15b           ; [0x0C] armed
+        ld r7, #1
+        out 0x0500, r7          ; doorbell pulse
+iss_poll:
+        ldb r14b, @r8           ; completion byte at cb+0x0C
+        cp r6, #0xFF
+        jr E, iss_poll
+        ret
 
 ; --- SCC console init: WR4=0x44 (x16, 1 stop, no parity), WR3=0xC1
 ;     (8 bits, Rx en), WR5=0xEA (8 bits, Tx en), WR1=0 (polled)

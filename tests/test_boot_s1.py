@@ -39,7 +39,7 @@ def boot_s1_image():
         source = f.read()
     a = Assembler()
     img = a.assemble(source)
-    return img, a.labels.get('park', 0)
+    return img, a.labels.get('disk_boot', 0)
 
 
 def test_s1_banner():
@@ -74,9 +74,9 @@ def test_s1_banner():
     check('S1: reset PC from PSA', c.pc == 0x20, hex(c.pc))
     for _ in range(20000):
         c.step()
-        if c.pc == park:                   # park loop reached
+        if c.pc == park:                   # reached disk_boot (S3)
             break
-    check('S1: parked after banner', c.pc == park, hex(c.pc))
+    check('S1: reached disk boot after banner', c.pc == park, hex(c.pc))
     check('S1: SCC transcript starts with the boot-block banner',
           bytes(tx).startswith(BANNER), repr(bytes(tx)))
 

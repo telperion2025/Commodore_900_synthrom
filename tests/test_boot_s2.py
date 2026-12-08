@@ -36,7 +36,7 @@ def test_s2():
     check('S2: image is 0x8000', len(img) == 0x8000, hex(len(img)))
     cpu, bus, board = make_machine(config='lores', boot_roms=None)
     board.reset(rom_image=img)
-    park = a.labels['park']
+    stop = a.labels['disk_boot']
     err = None
     for _ in range(300000):
         try:
@@ -44,10 +44,10 @@ def test_s2():
         except Exception as e:              # visible error, not a guess
             err = e
             break
-        if cpu.pc == park:
+        if cpu.pc == stop:
             break
     check('S2: no core error', err is None, repr(err))
-    check('S2: parked after init', cpu.pc == park, hex(cpu.pc))
+    check('S2: reached disk boot after init', cpu.pc == stop, hex(cpu.pc))
     text = board.scc_console.text()
     check('S2: banner on SCC',
           'Commodore C900 diagnostics V1.0 (6/14/85)' in text, repr(text))

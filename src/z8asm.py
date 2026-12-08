@@ -17,7 +17,10 @@ EPROM_SIZE = 0x4000
 # Condition-code nibbles [C: z8001_native.cc tuple order].
 CC = {'F': 0, 'LT': 1, 'LE': 2, 'ULE': 3, 'OV': 4, 'MI': 5,
       'Z': 6, 'E': 6, 'C': 7, 'ULT': 7, 'T': 8, 'AL': 8, 'GE': 9,
-      'GT': 10, 'UGE': 11, 'NOV': 12, 'PL': 13, 'NE': 14, 'UGT': 15}
+      'GT': 10, 'UGE': 11, 'NOV': 12, 'PL': 13, 'NE': 14, 'UGT': 15,
+      # ldctl control-register names [C: z8001_impl2 i_ldctl ctrl numbers]
+      'FCW': 2, 'REFRESH': 3, 'PSAPSEG': 4, 'PSAPOFF': 5,
+      'NSPSEG': 6, 'NSPOFF': 7}
 
 _REG_TOK = ('dddd', 'ssss', 'aaaa', 'bbbb', 'rrrr')
 _IND_TOK = ('ddN0', 'ssN0')
@@ -252,6 +255,11 @@ def _slots_match(handler, op_slots, ops):
         return False
     if ops and isinstance(ops[0], (Reg, Ind)) and seq and seq[0][0] != 'd':
         return False
+    toks = handler.split('_')[1:]
+    if op_slots and op_slots[0] == 'CC' and op_slots[-1] == 'REG':
+        return '1ccc' in toks            # ldctl ctrl,rs (write)
+    if op_slots and op_slots[0] == 'REG' and op_slots[-1] == 'CC':
+        return '0ccc' in toks            # ldctl rd,ctrl (read)
     return True
 
 
