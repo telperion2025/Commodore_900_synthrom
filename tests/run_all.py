@@ -9,6 +9,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import test_assembler  # noqa: E402
+import test_disasm  # noqa: E402
 import test_boot_s1  # noqa: E402
 import test_boot_s2  # noqa: E402
 import test_boot_s3  # noqa: E402
@@ -16,6 +17,7 @@ import test_boot_s3  # noqa: E402
 
 def main():
     rc = test_assembler.run()
+    rc |= test_disasm.run()
     rc |= test_boot_s1.run()
     rc |= test_boot_s2.run()
     rc |= test_boot_s3.run()
