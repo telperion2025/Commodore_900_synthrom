@@ -1,0 +1,33 @@
+name: tests
+
+on: [push, pull_request]
+
+jobs:
+  assembler:
+    # Active only once the assembler lands (docs/01 section 6 gate): until
+    # tests/run_all.py exists this job skips, so the docs-only spec PR
+    # stays green without being green-by-vacuity in silence.
+    if: ${{ hashFiles('tests/run_all.py') != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Sibling emulator repo, checked out next to this one: the oracle
+      # core (c900/cpu) and opmap.json for the execute-in-core and
+      # disassemble round-trip tests (docs/01 section 6). tests/run_all.py
+      # locates it at ../Commodore_900 relative to the workspace root.
+      # Real-ROM comparison gates (docs/02 S1-S4) stay local-only: the
+      # official EPROMs are never committed, so CI never fetches them.
+      - uses: actions/checkout@v4
+        with:
+          repository: telperion2025/Commodore_900
+          path: ../Commodore_900
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Byte-compile every source file
+        run: python3 -m compileall -q src tools tests
+      - name: Run assembler unit suites
+        run: |
+          python3 tests/run_all.py 2>&1 | tee runlog.txt
+          echo "---- suite summary ----"
+          grep -E "suite .* pass:" runlog.txt
