@@ -30,7 +30,7 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
-BANNER = b'Commodore C900 diagnostics V1.0 (6/14/85)\r\n'
+BANNER = b'\r\nCommodore C900 diagnostics V1.0 (6/14/85)\r\n'  # leading CRLF [C: real-ROM SCC transcript]
 
 
 def boot_s1_image():

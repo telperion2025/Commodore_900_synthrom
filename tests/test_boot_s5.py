@@ -126,11 +126,19 @@ def test_s5():
           list(hdc.command_log) == list(rhdc.command_log),
           'synth %d vs real %d' % (len(hdc.command_log),
                                    len(rhdc.command_log)))
+    check('S5: real ROM reaches idle HALT at same pc',
+          rcpu.pc == HALT_PC, hex(rcpu.pc))
     text = board.scc_console.text()
+    rtext = rboard.scc_console.text()
+    check('S5: full SCC output byte-identical to real ROM (diagnostics +'
+          ' kernel)', text == rtext,
+          'synth tail %r vs real tail %r' % (text[-80:], rtext[-80:]))
     check('S5: kernel banner on SCC',
           'Coherent (914K, 10752) Version 0.7.2' in text, repr(text[-120:]))
-    check('S5: kernel fd error line on SCC (identical to real ROM)',
-          'fd: floppy disk #1:  error=12' in text, repr(text[-120:]))
+    check('S5: ROM diagnostic lines on SCC',
+          'CIO1 (U78) register test: OK' in text
+          and 'MMU  (U2) test: OK' in text
+          and 'Automatic boot in progress' in text, repr(text[:160]))
 
 
 def run():

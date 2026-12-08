@@ -123,12 +123,24 @@ PDMAC command log (128 entries) is identical; the SCC output from
 "Coherent (914K, 10752) Version 0.7.2" onward is byte-identical; both
 park in HALT at logical 0x300fc2.
 
-Remaining [TBD] (ROM-side only, no kernel impact on the server config):
-the real ROM's diagnostics print `CIO1 (U78) / CIO2 (U66) / SCC (U74)
-register test: OK`, `MMU (U2) test: OK`, `Automatic boot in progress`,
-and leave the CIOs/MMU SIO out of reset with programmed register files
-(CIO1: ports 1,3,5,...,87 — see the I/O write census at pc 0x226/0x3efc/
-0xc20; CIO2/MMU SIO: odd ports 0x81..0xDF zeroed, MICR write clears the
-reset latch). The kernel does not read these before its first device
-use, so the boot is unaffected; replicating the diagnostic phase is the
-next milestone for full SCC-output parity.
+## 7. S6: diagnostics phase — DONE (full SCC-output parity)
+
+`boot.asm` `diagnostics` (called after the memory-test line) replays the
+real ROM's device-register test/init I/O write sequence verbatim [C:
+real-ROM I/O write trace from the pinned EPROMs; MMU SIO port writes
+excluded — `mmu_kernel` sets the final MMU state] and prints the same
+lines in the same order: `CIO1 (U78) register test: OK`,
+`CIO2 (U66) register test: OK`, `SCC  (U74) register test: OK`,
+`MMU  (U2) test: OK`, `Automatic boot in progress` (plus the leading
+CRLF before the banner). Verified [C: S5 gate]: the **entire SCC
+transcript is byte-identical** to the real ROM's from reset through the
+kernel's HALT at 0x300fc2, the full PDMAC command log (128 entries) is
+identical, entry RAM is byte-identical, and the CIO/SCC device register
+state at entry matches (CIOs out of reset via the MICR write, CIO1
+register file programmed, CIO2 odd ports zeroed, console SCC register
+block as at pc 0xbf2).
+
+Remaining [TBD]: none for the server-config boot gate. Open items for
+broader coverage: the structural decode of the chain-tail 0x162 hole and
+of the seg-1 parameter block / vector table contents (currently embedded
+verbatim [C]), and non-server configs (lo-res/hi-res video probes).
