@@ -236,12 +236,20 @@ def _op_reg_seq(ops):
 
 def _slots_match(handler, op_slots, ops):
     def norm(slots):
-        return sorted('IMM' if s in ('IMM8', 'IMM16', 'IMM32') else s
+        return sorted('IMM' if s in ('IMM8', 'IMM16', 'IMM32', 'IMM4') else s
                       for s in slots)
     if norm(_handler_slots(handler)) != norm(op_slots):
         return False
-    # register operands must bind in destination-first order
-    return ([k for _, k in _handler_reg_seq(handler)] == _op_reg_seq(ops))
+    # register operands must bind in destination-first order: when the
+    # first source operand is a register it is the destination and must
+    # bind to the handler's 'd' token (rejects e.g. ldl addr,rrs for
+    # "ldl rr4, addr")
+    seq = _handler_reg_seq(handler)
+    if [k for _, k in seq] != _op_reg_seq(ops):
+        return False
+    if ops and isinstance(ops[0], (Reg, Ind)) and seq and seq[0][0] != 'd':
+        return False
+    return True
 
 
 def _pick_handler(kit, mnem, ops, imm_hint=None):
@@ -377,7 +385,10 @@ def _encode(kit, handler, ops, labels, instr_addr):
         elif tok in ('imm4', 'imm4m1', 'nmin1', 'imm1or2'):
             op = rest[opi]
             opi += 1
-            fields['i'] = _imm_value(op.expr, labels) & 0xF
+            v = _imm_value(op.expr, labels)
+            if tok in ('imm4m1', 'nmin1'):
+                v -= 1                      # field stores value-1
+            fields['i'] = v & 0xF
         elif tok in ('x000', 'xxxx'):
             op = rest[opi]
             opi += 1
@@ -438,8 +449,10 @@ def _instr_size(kit, handler, ops, labels):
 
 
 def _addr_words(op, labels):
+    if not _is_const(op.expr, labels):
+        return [0x8000, 0x0000]         # forward label: reserve long DA
     v = _resolve(op.expr, labels)
-    return _da_words(v, op.force_long or not _is_const(op.expr, labels))
+    return _da_words(v, op.force_long)
 
 
 # ------------------------------------------------------------------ parser
@@ -458,6 +471,13 @@ def _parse(source):
         text = raw.split(';', 1)[0].strip()
         if not text:
             continue
+        if ':' in text:
+            head, rest = text.split(':', 1)
+            if head.strip().replace('_', '').isalnum():
+                lines.append(Line('label', head.strip(), n))
+                text = rest.strip()
+                if not text:
+                    continue
         if text.endswith(':'):
             lines.append(Line('label', text[:-1].strip(), n))
             continue
@@ -515,8 +535,9 @@ class Assembler:
                 if mnem in ('jr', 'djnz'):
                     ops = [Dsp(o.expr) if isinstance(o, Addr) else o
                            for o in ops]
-                if mnem in _IO_MNEMS and ops and isinstance(ops[0], Addr):
-                    ops[0] = Imm(ops[0].expr)   # port number, not memory
+                if mnem in _IO_MNEMS:
+                    ops = [Imm(o.expr) if isinstance(o, Addr) else o
+                           for o in ops]        # ports, not memory addrs
                 hint = None
                 if any(isinstance(o, Imm) for o in ops):
                     hint = 16

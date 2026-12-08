@@ -9,10 +9,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import test_assembler  # noqa: E402
+import test_boot_s1  # noqa: E402
 
 
 def main():
     rc = test_assembler.run()
+    rc |= test_boot_s1.run()
     return rc
 
 
