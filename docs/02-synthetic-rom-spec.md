@@ -80,6 +80,30 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
    command log + SCC transcript timing on failing images;
    tests/test_boot_s7.py — command log and SCC transcript byte-identical
    to the real ROM].
+8. **Video configs + fd-first boot \u2014 DONE (S8)**: the ROM first probes the
+   console video card by write/read-back on the VRAM windows (0x3E0000
+   hires, then 0x370000 lores; write 0xFF/read, write 0x00/read; present
+   iff both read-backs match \u2014 open bus reads 0xFF, so a missing card
+   fails the second read) [C: real-ROM probe at pc 0x0CD6]. The mode is
+   kept in scratch word 0x0F0610 (0 none / 1 hires / 2 lores): on video
+   configs the banner/diagnostics go to the video console and the SCC
+   transcript stays empty [C: real-ROM hires/lores early-boot trace], and
+   `install_parms` applies the video-config param-block patches (below)
+   \u2014 the mode is saved in a register BEFORE the entry-clear of
+   0x0F0610/0x0F0612. With a floppy image attached the ROM boots from the
+   floppy: fd READ lba 2 validates the boot-block signature and the whole
+   chain loads over fd (124 commands, all fd, no hd SetDriveParams);
+   without a floppy it falls back to hd [C: real-ROM command logs].
+   Param-block patch bytes (server template \u2192 hires/lores), verified
+   byte-identical in entry RAM: pb+0x041E=00, 0x0614=3A/00, 0x0615=
+   template/08, 0x0616=80/00, 0x0617=00, 0x1135=1C, 0x1139=10, 0x115F=01,
+   0x11A5=84, 0x11A7=31, 0x11CB=7B, 0x11CF=AE, 0x11D3=7C, 0x11D5=31,
+   0x11E1=7C, 0x11EA=00, 0x11EC=01, 0x11ED=C0, 0x11EE=02, 0x11F5=00,
+   0x11F9=76, 0x120C=11, 0x120D=EE, 0x123B=03, 0x1440=66, 0x1559=00,
+   0x17FF/0x1800=01 00 hires / 00 01 lores, 0x182F=01 (video flag, phys
+   0x17FC2F) [C: real-ROM hires/lores entry-RAM diffs vs server;
+   tests/test_boot_s8.py \u2014 entry RAM 0x80000..0x180000 byte-identical to
+   the real ROM on both configs, command logs equal, SCC empty].
 
 ## 4. Build milestones (each gated, spec-before-code)
 
@@ -88,7 +112,9 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
 | S1 | PSA + reset path + SCC init + banner | boot-block gate: synthetic ROM resets, executes, prints banner on SCC — transcript byte-identical to the real ROM's boot-block output |
 | S2 | RAM sizing + MMU + CIO/CRTC init | screen decode + memory-census checks match the real ROM run; mmu-wiring/board suites pass with `rom_image=` synthetic image |
 | S3 | PDMAC disk boot + kernel chain-load | kernel-boot gate: Coherent starts booting; PDMAC `command_log` tuples identical to the real-ROM run [C: command-block logs are a pinned gate] |
-| S4 | Manual-boot path, floppy path [TBD], hires/lores configs | login gate, aux-login gate, and the 7b full-machine gate: server boot → serial login → mount → `ls /hd`, transcript byte-identical to Python reference @ `0c58b81` |
+| S4 | Manual-boot path, floppy path [TBD] | login gate, aux-login gate, and the 7b full-machine gate: server boot → serial login → mount → `ls /hd`, transcript byte-identical to Python reference @ `0c58b81` |
+| S7 | Manual-boot FAILURE path (retry + message + park) | command log + SCC transcript byte-identical to the real ROM on failing images (tests/test_boot_s7.py) |
+| S8 | Video configs (hires/lores) + fd-first boot | entry RAM 0x80000..0x180000 byte-identical to the real ROM on both configs; 124 commands all fd; SCC empty (tests/test_boot_s8.py) |
 
 ## 5. Source layout
 

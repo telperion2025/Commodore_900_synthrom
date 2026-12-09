@@ -19,10 +19,15 @@
 reset:
         lda rr14, 0x0F0000      ; stack in segment 15 (motherboard DRAM [C])
         ld r15, #0xFFF0
+        call video_probe        ; cell 0x0F0610 = 0 no video / 1 hires / 2 lores
         call scc_init
+        call ram_size           ; r8 = populated 64K segments from seg 8 up
+        lda rr2, 0x0F0610       ; on video configs the ROM console is the
+        ld r1, @r2              ; video card: no SCC text [C: hires/lores
+        test r1                 ; entry SCC transcript is empty]
+        jp NE, vp_after
         lda rr4, banner1
         call puts
-        call ram_size           ; r8 = populated 64K segments from seg 8 up
         lda rr4, msg_mem
         call puts
         ld r1, r8               ; mult rr0,r2: dividend = (r0<<16)|r1
@@ -33,6 +38,7 @@ reset:
         call putdec
         lda rr4, msg_kok
         call puts
+vp_after:
         call diagnostics
         call mmu_setup
         call kbd_enable
@@ -108,6 +114,10 @@ sig_fail:
 ; state [C: real-ROM entry snapshot] and enter the kernel at logical
 ; 0x300000 with FCW 0xc058.
 disk_boot:
+        ; boot device selection [C: real-ROM cmd log]: probe the floppy
+        ; first (fd READ lba 2); if the boot-block signature is valid,
+        ; boot from fd (all chain reads via fd, no hd SetDriveParams);
+        ; otherwise fall back to hd.
         ld r0, #0x08            ; fd READ lba 2 -> 0x080400
         ld r1, #2
         ld r6, #0
@@ -117,24 +127,33 @@ disk_boot:
         ld r5, #0x08
         ld r7, #1
         call issue
-        ld r0, #0x0C            ; hd SetDriveParams, dma 0x080400
-        ld r1, #0
-        ld r6, #0
-        ld r2, #1
-        ld r3, #0x00
-        ld r4, #0x04
-        ld r5, #0x08
-        ld r7, #0
-        call issue
-        ld r0, #0x08            ; hd READ lba 2 (boot block) -> 0x080400
+        lda rr8, 0x080400       ; validate boot-block signature
+        ldb r14b, @r8
+        testb r14b
+        jp NE, hd_boot
+        inc r9, #1
+        ldb r14b, @r8
+        cp r6, #0x80
+        jp NE, hd_boot
+        inc r9, #1
+        ldb r14b, @r8
+        testb r14b
+        jp NE, hd_boot
+        inc r9, #1
+        ldb r14b, @r8
+        testb r14b
+        jp NE, hd_boot
+        lda rr2, 0x0F0612       ; boot from fd
+        ld r1, #1
+        ld @r2, r1
+        ld r1, #25              ; fd READ lba 25 (root dir)
+        call read_dev
+        call load_kernel
+        jp AL, boot_cont
+hd_boot:
+        call do_hd_params       ; hd SetDriveParams, dma 0x080400
         ld r1, #2
-        ld r6, #0
-        ld r2, #1
-        ld r3, #0x00
-        ld r4, #0x04
-        ld r5, #0x08
-        ld r7, #0
-        call issue
+        call do_hd_read         ; hd READ lba 2 (boot block)
         lda rr8, 0x080400       ; validate boot-block signature
         ldb r14b, @r8
         testb r14b
@@ -151,16 +170,13 @@ disk_boot:
         ldb r14b, @r8
         testb r14b
         jp NE, sig_fail
-        ld r0, #0x08            ; hd READ lba 25 (root dir) -> 0x080400
-        ld r1, #25
-        ld r6, #0
-        ld r2, #1
-        ld r3, #0x00
-        ld r4, #0x04
-        ld r5, #0x08
-        ld r7, #0
-        call issue
+        lda rr2, 0x0F0612       ; boot from hd
+        ld r1, #0
+        ld @r2, r1
+        ld r1, #25              ; hd READ lba 25 (root dir)
+        call read_dev
         call load_kernel
+boot_cont:
         call mmu_kernel         ; full MMU table as at real-ROM kernel entry [C]
         call install_parms      ; vector table @0xC0000 + seg-1 param block [C]
         ; clear ROM stack remnants at top of seg 15 and the seg-0x10
@@ -270,7 +286,7 @@ dir_found:
         div rr0, r2             ; r1 = (ino-1)/8, r0 = (ino-1)%8
         ld r10, r0              ; issue clobbers r0-r9: save remainder
         inc r1, #2              ; inode sector lba
-        call read_hd
+        call read_dev
         ld r0, r10
         sla r0, #6              ; r0 = inode offset in sector
         lda rr8, 0x080400
@@ -288,7 +304,7 @@ icopy:
         ld r0, #43              ; byte 13 + 3*10 = slot 10 (indirect)
         add r3, r0              ; rr2 = &slot[10]
         call get_u16le          ; r1 = indirect block lba
-        call read_hd
+        call read_dev
         lda rr2, 0x0F0100       ; keep the indirect list in seg-15 scratch
         lda rr8, 0x080400       ; (the 0x080400 buffer is reused by reads)
         ld r10, #256
@@ -312,7 +328,7 @@ dslot_loop:
         jr E, dslot_next
         push @r14, r2           ; keep slot ptr across read_hd
         push @r14, r3
-        call read_hd
+        call read_dev
         pop r3, @r14
         pop r2, @r14
         ld r0, #10
@@ -371,7 +387,7 @@ ind_loop:
         jr E, ind_next
         push @r14, r2           ; keep entry ptr across read_hd
         push @r14, r3
-        call read_hd
+        call read_dev
         pop r3, @r14
         pop r2, @r14
         call copy_block
@@ -404,10 +420,10 @@ icopy2:
         jr NE, icopy2
         ; clear seg-15 scratch (inode 0x0F0000, indirect 0x0F0100,
         ; entry block 0x0F0400, B/f cells 0x0F0600) [C: real entry RAM
-        ; is zero there; the last-sector save at 0x0F0800 is cleared in
-        ; install_parms after use]
+        ; is zero there; the mode/dev cells 0x0F0610/0x0F0612 and the
+        ; last-sector save 0x0F0800 are cleared in install_parms]
         lda rr2, 0x0F0000
-        ld r10, #0x310
+        ld r10, #0x308
 izero2:
         ld r0, #0
         ld @r2, r0
@@ -427,9 +443,13 @@ pcell:
         jr NE, pcell
         ret
 
-; --- read_hd: r1 = lba, single-sector hd READ into 0x080400
+; --- read_dev: r1 = lba, single-sector READ into 0x080400; the device
+; (fd/hd flag r7) comes from cell 0x0F0612, set by disk_boot [C: real-ROM
+; boots from fd when the fd boot block is valid, else hd].
 ; (issue takes lba lo from r1 and lba mid from r6: split r1 first)
-read_hd:
+read_dev:
+        lda rr8, 0x0F0612
+        ld r7, @r8              ; dev flag (word cell: 1=fd, 0=hd)
         ld r2, #0
         ld r3, r1
         ld r0, #0x100
@@ -441,7 +461,6 @@ read_hd:
         ld r3, #0x00
         ld r4, #0x04
         ld r5, #0x08
-        ld r7, #0
         call issue
         ret
 
@@ -676,16 +695,152 @@ ip_ut2:
         inc r7, #1
         dec r10, #1
         jr NE, ip_ut2
-        ; clear the last-sector scratch 0x0F0800 [C: real entry RAM is
-        ; zero there]
+        ; save the video mode first: r5 survives the clearing loops below
+        ; (they use only r0/r2/r3/r10)
+        lda rr2, 0x0F0610
+        ld r5, @r2
+        ; clear the last-sector scratch 0x0F0800 and the mode/dev cells
+        ; 0x0F0610/0x0F0612 [C: real entry RAM is zero there]
+        lda rr2, 0x0F0610
+        ld r10, #2
+        ld r0, #0
+ip_zc:
+        ld @r2, r0
+        inc r3, #2
+        dec r10, #1
+        jr NE, ip_zc
         lda rr2, 0x0F0800
         ld r10, #256
-        ld r0, #0
 ip_zs:
         ld @r2, r0
         inc r3, #2
         dec r10, #1
         jr NE, ip_zs
+        ; config-dependent param-block patches [C: hires/lores entry-RAM
+        ; diff vs server], applied only when a video card was detected
+        test r5                 ; r5 = video mode saved before the clear
+        jp E, ip_done
+        ld r1, #0x041E
+        ldb r14b, #0x00
+        call pst8
+        ld r1, #0x0614          ; mode-dependent: 0x3A hires / 0x00 lores
+        cp r5, #1
+        jr NE, ip_614lo
+        ldb r14b, #0x3A
+        jr AL, ip_s614
+ip_614lo:
+        ldb r14b, #0x00
+ip_s614:
+        call pst8
+        ld r1, #0x0616          ; 0x80 hires / 0x00 lores
+        cp r5, #1
+        jr NE, ip_616lo
+        ldb r14b, #0x80
+        jr AL, ip_s616
+ip_616lo:
+        ldb r14b, #0x00
+ip_s616:
+        call pst8
+        cp r5, #1               ; on lores pb+0x0615 is 0x08, not the template
+        jr E, ip_d616
+        ld r1, #0x0615
+        ldb r14b, #0x08
+        call pst8
+ip_d616:
+        ld r1, #0x0617
+        ldb r14b, #0x00
+        call pst8
+        ld r1, #0x1135
+        ldb r14b, #0x1C
+        call pst8
+        ld r1, #0x1139
+        ldb r14b, #0x10
+        call pst8
+        ld r1, #0x115F
+        ldb r14b, #0x01
+        call pst8
+        ld r1, #0x11A5
+        ldb r14b, #0x84
+        call pst8
+        ld r1, #0x11A7
+        ldb r14b, #0x31
+        call pst8
+        ld r1, #0x11CB
+        ldb r14b, #0x7B
+        call pst8
+        ld r1, #0x11CF
+        ldb r14b, #0xAE
+        call pst8
+        ld r1, #0x11D3
+        ldb r14b, #0x7C
+        call pst8
+        ld r1, #0x11D5
+        ldb r14b, #0x31
+        call pst8
+        ld r1, #0x11E1
+        ldb r14b, #0x7C
+        call pst8
+        ld r1, #0x11EA
+        ldb r14b, #0x00
+        call pst8
+        ld r1, #0x11EC
+        ldb r14b, #0x01
+        call pst8
+        ld r1, #0x11ED
+        ldb r14b, #0xC0
+        call pst8
+        ld r1, #0x11EE
+        ldb r14b, #0x02
+        call pst8
+        ld r1, #0x11F5
+        ldb r14b, #0x00
+        call pst8
+        ld r1, #0x11F9
+        ldb r14b, #0x76
+        call pst8
+        ld r1, #0x120C
+        ldb r14b, #0x11
+        call pst8
+        ld r1, #0x120D
+        ldb r14b, #0xEE
+        call pst8
+        ld r1, #0x123B
+        ldb r14b, #0x03
+        call pst8
+        ld r1, #0x1440
+        ldb r14b, #0x66
+        call pst8
+        ld r1, #0x1559
+        ldb r14b, #0x00
+        call pst8
+        ld r1, #0x17FF          ; console-mode word: 01 00 hires / 00 01 lores
+        cp r5, #1
+        jr NE, ip_mlo
+        ldb r14b, #0x01
+        jr AL, ip_s17f
+ip_mlo:
+        ldb r14b, #0x00
+ip_s17f:
+        call pst8
+        ld r1, #0x1800
+        cp r5, #1
+        jr NE, ip_mlo2
+        ldb r14b, #0x00
+        jr AL, ip_s180
+ip_mlo2:
+        ldb r14b, #0x01
+ip_s180:
+        call pst8
+        ld r1, #0x182F          ; video-present flag byte (phys 0x17FC2F)
+        ldb r14b, #0x01
+        call pst8
+ip_done:
+        ret
+; --- pst8: store byte r14b at logical seg-1 offset r1 (clobbers rr2)
+pst8:
+        ld r2, #0x0100
+        ld r3, r1
+        ldb @r2, r14b
         ret
 ; --- ut_st: store one u32 table entry: value in r7 -> @rr2 as a BE long
 ; (r0:r1 = 0:v); rr2 += 4.  Clobbers r0, r1.
@@ -776,6 +931,44 @@ putchar:
         bitb r7b, #2
         jr E, putchar
         outb 0x0111, r6b
+        ret
+
+; --- video_probe: detect the console video card by probing its VRAM
+; window (write 0xFF / read back / write 0x00 / read back; present iff
+; reads return the written values) [C: real-ROM probe at 0x0CD6..].
+; Cell 0x0F0610 = 0: none (SCC console), 1: hires (VRAM 0x3E0000),
+; 2: lores (VRAM 0x370000).
+video_probe:
+        ld r1, #0
+        lda rr2, 0x3E0000
+        ldb r14b, #0xFF
+        ldb @r2, r14b
+        ldb r14b, @r2
+        cpb r14b, #0xFF
+        jr NE, vp_lo
+        ldb r14b, #0
+        ldb @r2, r14b
+        ldb r14b, @r2
+        testb r14b
+        jr NE, vp_lo
+        ld r1, #1
+        jr AL, vp_done
+vp_lo:
+        lda rr2, 0x370000
+        ldb r14b, #0xFF
+        ldb @r2, r14b
+        ldb r14b, @r2
+        cpb r14b, #0xFF
+        jr NE, vp_done
+        ldb r14b, #0
+        ldb @r2, r14b
+        ldb r14b, @r2
+        testb r14b
+        jr NE, vp_done
+        ld r1, #2
+vp_done:
+        lda rr2, 0x0F0610
+        ld @r2, r1
         ret
 
 ; --- ram_size: probe segments 8..31 at offset 0 with 0x5555/0xAAAA
@@ -2458,6 +2651,10 @@ diagnostics:
         out 0x001f, r6
         ld r6, #0x08
         out 0x001f, r6
+        lda rr2, 0x0F0610       ; on video configs the diagnostic lines go
+        ld r1, @r2              ; to the video console, not the SCC [C]
+        test r1
+        jp NE, diag_skip
         lda rr4, dlg_cio1
         call puts
         lda rr4, dlg_cio2
@@ -2468,6 +2665,7 @@ diagnostics:
         call puts
         lda rr4, dlg_boot
         call puts
+diag_skip:
         ret
 dlg_cio1:
         ascii "CIO1 (U78) register test: OK"
@@ -2499,7 +2697,7 @@ msg_nofile:
         ascii "Insert bootable floppy - hit any key twice when ready."
         db 13, 10, 0
 
-        org 0x2300
+        org 0x2600
 kern_name:
         ascii "coherent"
 banner1:
@@ -2517,7 +2715,7 @@ crtc_tab:
         db 6,0x19, 7,0x19, 8,0x02, 9,0x0D, 10,0x0B, 11,0x0C
         db 12,0, 13,0, 14,0, 15,0
 
-        org 0x2380
+        org 0x2680
 mmu_tab:
         db 0x00,0x00,0xFF,0x80, 0x17,0xE4,0xFF,0xC0, 0x02,0x00,0xFF,0x00, 0x03,0x00,0xFF,0x00, 0x04,0x00,0xFF,0x00, 0x05,0x00,0xFF,0x00, 0x06,0x00,0xFF,0x00, 0x07,0x00,0xFF,0x00
         db 0x08,0x00,0xFF,0xC0, 0x09,0x00,0xFF,0xC0, 0x0A,0x00,0xFF,0xC0, 0x0B,0x00,0xFF,0xC0, 0x0C,0x00,0xFF,0xC0, 0x0D,0x00,0xFF,0xC0, 0x0E,0x00,0xFF,0xC0, 0x0F,0x00,0xFF,0xC0
@@ -2532,7 +2730,7 @@ mmu_tab:
 ; param_data: seg-1 parameter block template+patches as found at phys
 ; 0x17E400..0x17FC2B (its bytes 0x1240..0x143F are overwritten at runtime
 ; with the last chain sector; the vector table is computed, not embedded)
-        org 0x2480
+        org 0x2780
 param_data:
         db 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00
         db 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00
