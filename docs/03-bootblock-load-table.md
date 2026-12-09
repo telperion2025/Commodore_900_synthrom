@@ -116,15 +116,25 @@ inode → slots → indirect (read order exactly as section 1), copies per
 section 3 (incl. the chain-tail hole, the truncated last block, the
 clean backward copy of the 0x805D0 block, and the buffer/probe/scratch
 zeroing), then `mmu_kernel` installs the section-5 MMU table and
-`install_parms` copies the two RAM-resident blocks observed at real-ROM
-entry [C: real-ROM entry snapshot]:
+`install_parms` builds the two RAM-resident blocks observed at real-ROM
+entry — both now derived, not embedded [C: real-ROM write trace +
+disassembly]:
 
-- 256-entry u16 vector table at phys 0xC0000 (first entries
-  `57 7a 57 b5 57 f0 58 2b ...`), embedded as `vt_data`;
-- seg-1 parameter block at phys 0x17E400..0x17FC2B (0x182C bytes, first
-  words `01 00 17 f0 00 00 01 00 00 76 01 00 ...`), embedded as
-  `param_data`.  [TBD] both are embedded verbatim; deriving them
-  structurally from the ROM's diagnostics remains open.
+- 256-entry u16 vector table at phys 0xC0000: **computed** —
+  vt[i] = 0x577A + 0x3B·i (mod 0x10000) for i=0..255 [C: the real ROM's
+  loop at 0x4508..0x4514 does `add rd,#0x3B; ld @rd,rs` per entry;
+  verified against all 256 entries];
+- seg-1 parameter block at phys 0x17E400..0x17FC2B (0x182C bytes): the
+  real ROM `ldir`s a template from its own ROM data (ROM 0x6800..,
+  5302/6144 bytes identical) and then patches fields.  Of the patches,
+  bytes 0x1240..0x143F are a **copy of the last chain sector (lba 1353)**
+  — `copy_block` saves that sector to seg-15 scratch 0x0F0800 when it
+  processes the final block, and `install_parms` copies it to seg-1
+  offset 0x1240 (so this region is correct for any disk image).  The
+  remaining ~340 patch bytes (pointer table 0x112C..0x123F, computed
+  u32 table 0x15C8..0x17EF, small fields) are still embedded in
+  `param_data` [TBD: decode the generator loops at pcs 0x1f7e, 0x11ac,
+  0x176e, 0x193c, 0x1af6, 0x1dca, …].
 
 Verified [C: S5 gate, tests/test_boot_s5.py]: entry RAM phys
 0x80000..0x180000 is byte-identical to the real ROM's; the lockstep
@@ -151,8 +161,8 @@ register file programmed, CIO2 odd ports zeroed, console SCC register
 block as at pc 0xbf2).
 
 Remaining [TBD]: none for the server-config boot gate. Open items for
-broader coverage: the seg-1 parameter block / vector table contents
-(currently embedded verbatim [C]), the inode size-field decode (the
-0x18A truncation of the last chain block / file size 0xF35A is pinned
-empirically, not yet located in the inode), and non-server configs
-(lo-res/hi-res video probes).
+broader coverage: the remaining param-block patch fields (~340 bytes,
+see section 6), the inode size-field decode (the 0x18A truncation of
+the last chain block / file size 0xF35A is pinned empirically, not yet
+located in the inode), and non-server configs (lo-res/hi-res video
+probes).
