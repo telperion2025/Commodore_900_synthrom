@@ -34,4 +34,4 @@ jobs:
         run: |
           python3 tests/run_all.py 2>&1 | tee runlog.txt
           echo "---- suite summary ----"
-          grep -E "suite .* pass:" runlog.txt
+          grep -E "pass, [0-9]+ fail" runlog.txt
