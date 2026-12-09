@@ -38,14 +38,25 @@ Kernel parks in HALT at 0x300fc2.
   `[0, 1243, 0, 1232, 0, 1244, ...]` (the earlier BE reading was wrong).
   128 nonzero entries exist (up to 1369) but the ROM reads only the
   first 112 nonzero, and truncates the last chain block to 0x18A bytes
-  [C: pinned by the command log + entry-RAM diff].  The ROM does not
-  hardcode these (0xF35A / 0x18A / 122 appear nowhere as ROM
-  immediates); they derive from the inode's size field, whose exact
-  offset/encoding in the 64-byte inode is still [TBD] — candidate
-  header bytes 8..12 are `01 00 e0 1c 00` (u16 0x1CE0 at offset 10),
-  tail u16 0x055A at offset 46; tracing the ROM's inode-parse reads is
-  the remaining work.  122 sectors = ceil(0xF35A/0x200), so the chain
-  covers exactly the file size.
+  [C: pinned by the command log + entry-RAM diff].
+- **Size derivation — traced (real-ROM read/write + register trace,
+  pcs 0x1ef0/0x1b96/0x1c20–0x1c60, counter cell phys 0x17F596)**:
+  the load is bounded by a byte countdown, NOT by an inode size field
+  (mutating inode bytes 8/10/11/0x2E/0x2F leaves the real ROM's command
+  log unchanged).  The countdown starts at **B** (= u16 LE at
+  entry-block offset 0x0A = 0xDE9E) and decrements 0x200 per sector
+  read: `de9e dcce … 02ce 00ce 0000`, then reloads **0x14BC** at
+  the B boundary and continues `14bc 138a 118a … 38a 18a`.  The
+  reload value is computed at pc 0x1c34–0x1c36 as
+  **u16le(entry+0x16) + u16le(entry+0x1A)** = 0x034C + 0x1170 = 0x14BC
+  (kernel-header words in the entry block lba 1234; offsets 0x14/0x18
+  are zero — an earlier hex-dump misread).  Hence file size
+  SIZE = B + 0x14BC = 0xF35A; chain blocks are read while their file
+  offset f (= 0x5D0 + (i-2)*0x200) < SIZE — giving exactly the 112
+  indirect reads — and the last block (f = 0xF1D0) is truncated to
+  SIZE - f = 0x18A.  Implemented structurally in `load_kernel` /
+  `copy_block` (scratch cell 0x0F0604 = SIZE; indirect loop stops when
+  f >= SIZE unsigned; last-block copy length = SIZE - f).
 
 ## 3. Empirical block→destination map [C: exact 512-byte matches in the
 real boot's RAM at kernel entry, re-verified byte-exact at S5]

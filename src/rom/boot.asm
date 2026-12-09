@@ -106,7 +106,8 @@ sig_fail:
 ; hd READ lba 25 (root dir) -> find "coherent" -> inode sector
 ; lba 2+(ino-1)/8 -> 11 block slots (u16 LE, 3-byte stride from byte
 ; 13) -> indirect block (slot 10) read first, then nonzero direct
-; slots, then nonzero u16-LE indirect entries (112 reads [C: pinned]);
+; slots, then nonzero u16-LE indirect entries while f < SIZE [C: docs/03
+; section 2: 112 reads on the Vol1 image, derived not pinned];
 ; slot[0] is copied to 0x80000 (kernel entry block), the indirect
 ; block is read but not copied, and chain blocks i>=2 are copied from
 ; 0x080400 to 0x805D0+(i-2)*0x200 [C: real-boot RAM map].
@@ -226,7 +227,7 @@ ztop2:
 ; ((ino-1)%8)*64, then walks the 11 block slots (u16 LE at byte 13+3i):
 ; slot 10 (indirect block) read first, then direct slots 0..9 (zeros
 ; skipped), then the indirect list (u16 LE entries, zeros skipped,
-; 112 reads [C: pinned from the real-ROM command log]).  Persistent
+; 112 on Vol1, derived from SIZE, not pinned]).  Persistent
 ; state across issue calls lives in r10-r13/rr12 and rr2 (saved on the
 ; stack around read_hd); r0-r9 are scratch.  Scratch in seg 15 (never
 ; touched by chain copies): 0x0F0000 = inode copy, 0x0F0100 = indirect
@@ -325,7 +326,7 @@ dslot_loop:
         ld r0, #2
         add r3, r0              ; rr2 -> next slot (3-byte stride)
         cp r1, #0
-        jr E, dslot_next
+        jp E, dslot_next        ; long jump: slot body > 64 words
         push @r14, r2           ; keep slot ptr across read_hd
         push @r14, r3
         call read_dev
@@ -333,7 +334,7 @@ dslot_loop:
         pop r2, @r14
         ld r0, #10
         cp r11, r0
-        jr NE, dslot_norm
+        jp NE, dslot_norm
         push @r14, r2           ; slot[0] (kernel entry block): save the
         push @r14, r3           ; buffer to seg-15 scratch; copied to
         lda rr2, 0x0F0400       ; 0x7FFD0 after the chain (later CB
@@ -368,9 +369,41 @@ ientry_save:
         inc r3, #2
         ld r1, #0x5D0
         ld @r2, r1             ; cell f = 0x5D0
+        ; SIZE = B + u16le(entry+0x16) + u16le(entry+0x1A): the real ROM's
+        ; byte countdown starts at B and reloads hdr@0x14+hdr@0x18 at the
+        ; B boundary, so the chain covers exactly SIZE bytes and the last
+        ; block is truncated to SIZE - f [C: docs/03 section 2]
+        lda rr2, 0x0F0400      ; entry-block scratch (proven addressing)
+        ld r0, #0x16
+        add r3, r0             ; rr2 = &entry[0x16]
+        ld r0, #0
+        ldb r8b, @r2
+        ld r6, r0
+        inc r3, #1
+        ld r0, #0
+        ldb r8b, @r2
+        sla r0, #8
+        or r6, r0              ; r6 = u16le(entry+0x16)
+        lda rr2, 0x0F0400
+        ld r0, #0x1A
+        add r3, r0             ; rr2 = &entry[0x1A]
+        ld r0, #0
+        ldb r8b, @r2
+        ld r7, r0
+        inc r3, #1
+        ld r0, #0
+        ldb r8b, @r2
+        sla r0, #8
+        or r7, r0              ; r7 = u16le(entry+0x1A)
+        add r6, r7
+        lda rr2, 0x0F0600
+        ld r1, @r2              ; r1 = B
+        add r6, r1              ; r6 = SIZE
+        lda rr2, 0x0F0604
+        ld @r2, r6              ; cell SIZE
         pop r3, @r14
         pop r2, @r14
-        jr AL, dslot_next
+        jp AL, dslot_next       ; slot[0] body > 64 words: needs dsp16
 dslot_norm:
         call copy_block
 dslot_next:
@@ -378,24 +411,33 @@ dslot_next:
         jp NE, dslot_loop      ; loop body > 64 words: needs dsp16
         lda rr2, 0x0F0100       ; indirect list = seg-15 scratch copy
         ld r10, #256            ; entry count
-        ld r11, #112            ; reads remaining [C: pinned]
 ind_loop:
         call get_u16le          ; r1 = entry, rr2 -> entry+1
         ld r0, #1
         add r3, r0              ; rr2 -> next entry (u16, 2-byte stride)
         cp r1, #0
         jr E, ind_next
+        ; stop when the chain file offset reaches SIZE [C: docs/03 section 2]
+        push @r14, r2
+        push @r14, r3
+        lda rr8, 0x0F0602
+        ld r6, @r8              ; r6 = f
+        inc r9, #2
+        lda rr8, 0x0F0604
+        ld r7, @r8              ; r7 = SIZE
+        cp r6, r7
+        pop r3, @r14
+        pop r2, @r14
+        jp UGE, ind_done        ; f >= SIZE unsigned (long jump)
         push @r14, r2           ; keep entry ptr across read_hd
         push @r14, r3
         call read_dev
         pop r3, @r14
         pop r2, @r14
         call copy_block
-        dec r11, #1
-        jr E, ind_done
 ind_next:
         dec r10, #1
-        jr NE, ind_loop
+        jp NE, ind_loop         ; loop body > 64 words: needs dsp16
 ind_done:
         ; finalize: 0x80000..0x805FF = zeros (entry area + the 0x080400
         ; read buffer tail 0x805D0..0x805FF), then entry block -> 0x7FFD0
@@ -540,9 +582,20 @@ cb_split:
 cb_full:
         lda rr8, 0x080400
         ld r11, #256
-        cp r13, #0xF332         ; [TBD inode size field] last chain block:
-        jr NE, cb_norm          ; only its first 0x18A bytes are copied
-        ld r11, #0xC5
+        ; last chain block iff SIZE - f < 0x200: copy only SIZE - f bytes
+        ; [C: docs/03 section 2 — the real ROM's countdown remainder]
+        lda rr4, 0x0F0602
+        ld r5, @r4              ; r5 = f+0x200 (cell was incremented above)
+        ld r4, #0x200
+        sub r5, r4              ; r5 = f
+        lda rr6, 0x0F0604
+        ld r6, @r6              ; r6 = SIZE
+        sub r6, r5              ; r6 = SIZE - f = remaining
+        ld r4, #0x200
+        cp r6, r4
+        jr UGE, cb_norm         ; remaining >= 0x200: full block
+        ld r11, r6
+        call halve              ; r11 = remaining/2 words
         ; save the full sector to seg-15 scratch 0x0F0800: the param
         ; block's bytes 0x1240..0x143F are a copy of this sector [C]
         lda rr6, 0x080400
