@@ -37,8 +37,15 @@ Kernel parks in HALT at 0x300fc2.
 - Indirect block (slot 10 = 1242): 256 × u16 **LE** entries
   `[0, 1243, 0, 1232, 0, 1244, ...]` (the earlier BE reading was wrong).
   128 nonzero entries exist (up to 1369) but the ROM reads only the
-  first 112 nonzero [C: pinned by the command log; the exact size-field
-  decode in the inode remains [TBD]].
+  first 112 nonzero, and truncates the last chain block to 0x18A bytes
+  [C: pinned by the command log + entry-RAM diff].  The ROM does not
+  hardcode these (0xF35A / 0x18A / 122 appear nowhere as ROM
+  immediates); they derive from the inode's size field, whose exact
+  offset/encoding in the 64-byte inode is still [TBD] — candidate
+  header bytes 8..12 are `01 00 e0 1c 00` (u16 0x1CE0 at offset 10),
+  tail u16 0x055A at offset 46; tracing the ROM's inode-parse reads is
+  the remaining work.  122 sectors = ceil(0xF35A/0x200), so the chain
+  covers exactly the file size.
 
 ## 3. Empirical block→destination map [C: exact 512-byte matches in the
 real boot's RAM at kernel entry, re-verified byte-exact at S5]
@@ -135,10 +142,14 @@ disassembly]:
   entries: 0x4D2, 0, 0, 0x4D3..0x4D9, 0x4DB, 0x4D0, 0x4DC..0x559) is
   **generated** by `install_parms` (`ut_st`) [C: the real ROM's loops at
   0x45f2/0x1f7e increment a counter per entry].  The remaining ~340 patch
-  bytes (pointer table 0x112C..0x123F etc.) are still embedded in
-  `param_data` [TBD: decode the generator loops at pcs 0x1f7e, 0x11ac,
-  0x176e, 0x193c, 0x1af6, 0x1dca, … — the values are runtime-computed
-  24-bit logical addresses, not present verbatim in ROM or on disk].
+  bytes (pointer table 0x112C..0x123F etc.) are link-time constants:
+  the real ROM's straight-line builder (store sites at pcs 0x1124..0x20b6)
+  loads them as register constants — the values appear nowhere as data
+  in ROM or on disk [C: byte-searched].  Embedding them in `param_data`
+  is therefore equivalent to the real ROM's own approach; no further
+  structure exists to derive.  (Block placement itself is RAM-size
+  dependent — the seg-1 base 0x17E4 sits just under the top of 1 MB —
+  covered by the non-server-configs item below.)
 
 Verified [C: S5 gate, tests/test_boot_s5.py]: entry RAM phys
 0x80000..0x180000 is byte-identical to the real ROM's; the lockstep
@@ -165,8 +176,7 @@ register file programmed, CIO2 odd ports zeroed, console SCC register
 block as at pc 0xbf2).
 
 Remaining [TBD]: none for the server-config boot gate. Open items for
-broader coverage: the remaining param-block patch fields (~340 bytes of
-computed 24-bit pointers, see section 6), the inode size-field decode
-(the 0x18A truncation of the last chain block / file size 0xF35A is
-pinned empirically, not yet located in the inode), and non-server
-configs (lo-res/hi-res video probes).
+broader coverage: the inode size-field decode (the 0x18A truncation of
+the last chain block / file size 0xF35A is pinned empirically, not yet
+located in the inode), and non-server configs (lo-res/hi-res video
+probes, other RAM sizes).
