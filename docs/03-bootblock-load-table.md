@@ -130,11 +130,15 @@ disassembly]:
   bytes 0x1240..0x143F are a **copy of the last chain sector (lba 1353)**
   — `copy_block` saves that sector to seg-15 scratch 0x0F0800 when it
   processes the final block, and `install_parms` copies it to seg-1
-  offset 0x1240 (so this region is correct for any disk image).  The
-  remaining ~340 patch bytes (pointer table 0x112C..0x123F, computed
-  u32 table 0x15C8..0x17EF, small fields) are still embedded in
+  offset 0x1240 (so this region is correct for any disk image);
+- the u32 table at param-block offset 0x15C8..0x17EF (138 BE-long
+  entries: 0x4D2, 0, 0, 0x4D3..0x4D9, 0x4DB, 0x4D0, 0x4DC..0x559) is
+  **generated** by `install_parms` (`ut_st`) [C: the real ROM's loops at
+  0x45f2/0x1f7e increment a counter per entry].  The remaining ~340 patch
+  bytes (pointer table 0x112C..0x123F etc.) are still embedded in
   `param_data` [TBD: decode the generator loops at pcs 0x1f7e, 0x11ac,
-  0x176e, 0x193c, 0x1af6, 0x1dca, …].
+  0x176e, 0x193c, 0x1af6, 0x1dca, … — the values are runtime-computed
+  24-bit logical addresses, not present verbatim in ROM or on disk].
 
 Verified [C: S5 gate, tests/test_boot_s5.py]: entry RAM phys
 0x80000..0x180000 is byte-identical to the real ROM's; the lockstep
@@ -161,8 +165,8 @@ register file programmed, CIO2 odd ports zeroed, console SCC register
 block as at pc 0xbf2).
 
 Remaining [TBD]: none for the server-config boot gate. Open items for
-broader coverage: the remaining param-block patch fields (~340 bytes,
-see section 6), the inode size-field decode (the 0x18A truncation of
-the last chain block / file size 0xF35A is pinned empirically, not yet
-located in the inode), and non-server configs (lo-res/hi-res video
-probes).
+broader coverage: the remaining param-block patch fields (~340 bytes of
+computed 24-bit pointers, see section 6), the inode size-field decode
+(the 0x18A truncation of the last chain block / file size 0xF35A is
+pinned empirically, not yet located in the inode), and non-server
+configs (lo-res/hi-res video probes).
