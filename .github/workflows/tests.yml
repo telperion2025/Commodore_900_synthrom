@@ -4,10 +4,10 @@ on: [push, pull_request]
 
 jobs:
   assembler:
-    # Active only once the assembler lands (docs/01 section 6 gate): until
-    # tests/run_all.py exists this job skips, so the docs-only spec PR
-    # stays green without being green-by-vacuity in silence.
-    if: ${{ hashFiles('tests/run_all.py') != '' }}
+    # tests/run_all.py exists since the assembler landed (docs/01 section
+    # 6 gate), so this job is always active now. (hashFiles() is not
+    # valid in a job-level if, which made earlier runs fail with a
+    # workflow-file error.)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -93,13 +93,19 @@ def boot_real():
 
 
 def test_s5():
-    # ground truth: boot the pinned real EPROMs to kernel entry
-    rcpu, rbus, rboard = boot_real()
-    check('S5: real ROM reaches kernel entry', run_to_entry(rcpu, rboard))
-    real_ram = ram_image(rboard)
-    rhdc = [d for d in rbus.devices.values()
-            if isinstance(d, HardDiskController)][0]
-    run_to_halt(rcpu, rboard)
+    # Real-ROM comparison gates are local-only: the official EPROMs are
+    # never committed or fetched in CI (policy), so when they are absent
+    # only the synth-side checks with pinned expectations run.
+    have_roms = os.path.exists(ROM_LO) and os.path.exists(ROM_HI)
+    real_ram = rhdc = rboard = rcpu = None
+    if have_roms:
+        rcpu, rbus, rboard = boot_real()
+        check('S5: real ROM reaches kernel entry',
+              run_to_entry(rcpu, rboard))
+        real_ram = ram_image(rboard)
+        rhdc = [d for d in rbus.devices.values()
+                if isinstance(d, HardDiskController)][0]
+        run_to_halt(rcpu, rboard)
 
     cpu, bus, board, img = boot_synth()
     check('S5: reaches kernel entry', run_to_entry(cpu, board),
@@ -108,10 +114,11 @@ def test_s5():
           hex(cpu.pc))
 
     syn_ram = ram_image(board)
-    check('S5: entry RAM 0x80000..0x180000 byte-identical to real ROM',
-          syn_ram == real_ram,
-          '%d diff bytes' % sum(1 for a, b in zip(syn_ram, real_ram)
-                                if a != b))
+    if have_roms:
+        check('S5: entry RAM 0x80000..0x180000 byte-identical to real ROM',
+              syn_ram == real_ram,
+              '%d diff bytes' % sum(1 for a, b in zip(syn_ram, real_ram)
+                                    if a != b))
 
     hdc = [d for d in bus.devices.values()
            if isinstance(d, HardDiskController)][0]
@@ -122,17 +129,20 @@ def test_s5():
     check('S5: kernel reaches idle HALT', run_to_halt(cpu, board))
     check('S5: halt park at logical 0x300fc2 (same as real ROM)',
           cpu.pc == HALT_PC, hex(cpu.pc))
-    check('S5: full PDMAC command log identical to real ROM (128 entries)',
-          list(hdc.command_log) == list(rhdc.command_log),
-          'synth %d vs real %d' % (len(hdc.command_log),
-                                   len(rhdc.command_log)))
-    check('S5: real ROM reaches idle HALT at same pc',
-          rcpu.pc == HALT_PC, hex(rcpu.pc))
+    if have_roms:
+        check('S5: full PDMAC command log identical to real ROM'
+              ' (128 entries)',
+              list(hdc.command_log) == list(rhdc.command_log),
+              'synth %d vs real %d' % (len(hdc.command_log),
+                                       len(rhdc.command_log)))
+        check('S5: real ROM reaches idle HALT at same pc',
+              rcpu.pc == HALT_PC, hex(rcpu.pc))
     text = board.scc_console.text()
-    rtext = rboard.scc_console.text()
-    check('S5: full SCC output byte-identical to real ROM (diagnostics +'
-          ' kernel)', text == rtext,
-          'synth tail %r vs real tail %r' % (text[-80:], rtext[-80:]))
+    if have_roms:
+        rtext = rboard.scc_console.text()
+        check('S5: full SCC output byte-identical to real ROM (diagnostics'
+              ' + kernel)', text == rtext,
+              'synth tail %r vs real tail %r' % (text[-80:], rtext[-80:]))
     check('S5: kernel banner on SCC',
           'Coherent (914K, 10752) Version 0.7.2' in text, repr(text[-120:]))
     check('S5: ROM diagnostic lines on SCC',
