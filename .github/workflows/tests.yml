@@ -20,13 +20,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: telperion2025/Commodore_900
-          path: ../Commodore_900
+          # must stay inside the workspace (checkout rejects ../ paths)
+          path: Commodore_900
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - name: Byte-compile every source file
         run: python3 -m compileall -q src tools tests
       - name: Run assembler unit suites
+        env:
+          # z8asm._oracle_repo() locates the sibling repo via this var
+          Z8ASM_ORACLE: ${{ github.workspace }}/Commodore_900
         run: |
           python3 tests/run_all.py 2>&1 | tee runlog.txt
           echo "---- suite summary ----"
