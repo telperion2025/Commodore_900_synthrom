@@ -186,8 +186,11 @@ state at entry matches (CIOs out of reset via the MICR write, CIO1
 register file programmed, CIO2 odd ports zeroed, console SCC register
 block as at pc 0xbf2).
 
-Remaining [TBD]: none for the server-config boot gate. Open items for
-broader coverage: the inode size-field decode (the 0x18A truncation of
-the last chain block / file size 0xF35A is pinned empirically, not yet
-located in the inode), and non-server configs (lo-res/hi-res video
-probes, other RAM sizes).
+Remaining [TBD]: none for the server-config boot gate. The load-size
+question is closed (section 2): SIZE = B + u16le(entry+0x16) +
+u16le(entry+0x1A) from the kernel header, not the inode; the 112 indirect
+reads and the 0x18A truncation derive from it structurally. Hires/lores
+video configs and fd-first boot are done (S8), the interactive login
+session is byte-identical (S9). Open items for broader coverage:
+floppy-boot failure variants (the S7 retry path is hd-only today), and
+other RAM sizes.
