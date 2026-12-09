@@ -70,9 +70,16 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
    [C: doorbell trace in test_storage_pdmac] and jump to it. Floppy boot
    path exists in the real ROM (boot PC 0x232 [C]) — **lower priority
    [TBD]**, hard-disk boot is the gate.
-7. **Manual-boot path**: on disk-boot failure the real ROM prints
-   "Manual boot required - hit any key twice when ready." and waits in the
-   failure handler [C] — implement for behavioural parity.
+7. **Manual-boot path — DONE (S7)**: on disk-boot failure the real ROM
+   delays ~15.0M steps (measured 15,001,563..15,002,294), retries the hd
+   probe once (SetDriveParams lba 0 + READ lba 2, plus READ lba 25 if the
+   boot-block signature was valid), delays ~15.0M steps again, prints
+   "bad file type\r\n\r\ncannot boot!\r\nInsert bootable floppy - hit any
+   key twice when ready.\r\n" (bad signature) or "file not found\r\n…"
+   (kernel missing from the root dir), then parks waiting for keys [C:
+   command log + SCC transcript timing on failing images;
+   tests/test_boot_s7.py — command log and SCC transcript byte-identical
+   to the real ROM].
 
 ## 4. Build milestones (each gated, spec-before-code)
 

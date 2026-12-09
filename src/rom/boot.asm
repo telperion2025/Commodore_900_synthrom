@@ -41,6 +41,56 @@ reset:
 park:
         jr AL, park
 
+; --- do_hd_read: r1 = lba -> one hd READ into 0x080400
+do_hd_read:
+        ld r0, #0x08
+        ld r6, #0
+        ld r2, #1
+        ld r3, #0x00
+        ld r4, #0x04
+        ld r5, #0x08
+        ld r7, #0
+        call issue
+        ret
+; --- do_hd_params: hd SetDriveParams, lba 0, dma 0x080400
+do_hd_params:
+        ld r0, #0x0C
+        ld r1, #0
+        ld r6, #0
+        ld r2, #1
+        ld r3, #0x00
+        ld r4, #0x04
+        ld r5, #0x08
+        ld r7, #0
+        call issue
+        ret
+; --- boot failure paths [C: real-ROM command log + SCC transcript on
+; failing images]: after the first probe fails, the real ROM delays
+; ~15.0M steps (measured 15,001,563..15,002,294), retries the hd probe
+; (SetDriveParams + READ lba 2, plus READ lba 25 if the boot-block
+; signature was valid), prints the failure message, and parks waiting
+; for keys.
+; --- delay15m: ~15.0M-step delay (3-instruction loop)
+delay15m:
+        ld r0, #0x004C
+        ld r1, #0x4B80           ; rr0 = 5,000,000
+        ld r2, #0
+        ld r3, #1               ; rr2 = 1
+d15_loop:
+        subl rr0, rr2
+        testl rr0
+        jr NE, d15_loop
+        ret
+sig_fail:
+        call delay15m
+        call do_hd_params
+        ld r1, #2
+        call do_hd_read
+        call delay15m
+        lda rr4, msg_badtype
+        call puts
+        jp AL, park
+
 ; --- disk_boot: PDMAC chain-load of Coherent [C: docs/07 sections 13-14,
 ; real-ROM command log + RAM map, docs/03].
 ; Command block at physical 0x080000 (hd) / +0x10 (fd); doorbell = any
@@ -88,19 +138,19 @@ disk_boot:
         lda rr8, 0x080400       ; validate boot-block signature
         ldb r14b, @r8
         testb r14b
-        jp NE, park
+        jp NE, sig_fail
         inc r9, #1
         ldb r14b, @r8
         cp r6, #0x80
-        jp NE, park
+        jp NE, sig_fail
         inc r9, #1
         ldb r14b, @r8
         testb r14b
-        jp NE, park
+        jp NE, sig_fail
         inc r9, #1
         ldb r14b, @r8
         testb r14b
-        jp NE, park
+        jp NE, sig_fail
         ld r0, #0x08            ; hd READ lba 25 (root dir) -> 0x080400
         ld r1, #25
         ld r6, #0
@@ -192,7 +242,16 @@ dir_next:
         add r3, r0              ; rr2 -> next entry
         dec r11, #1
         jr NE, dir_loop
-        jp AL, park             ; "coherent" not found: visible hang
+        call delay15m           ; "coherent" not found: real ROM delays
+        call do_hd_params       ; ~15M steps, retries the probe (incl.
+        ld r1, #2               ; READ lba 25), delays ~15M again, prints
+        call do_hd_read         ; "file not found", then parks
+        ld r1, #25              ; [C: cmd log + SCC transcript timing]
+        call do_hd_read
+        call delay15m
+        lda rr4, msg_nofile
+        call puts
+        jp AL, park
 dir_found:
         ld r8, r2
         ld r9, r3
@@ -2425,8 +2484,22 @@ dlg_mmu:
 dlg_boot:
         ascii "Automatic boot in progress"
         db 13, 10, 0
+msg_badtype:
+        ascii "bad file type"
+        db 13, 10, 13, 10
+        ascii "cannot boot!"
+        db 13, 10
+        ascii "Insert bootable floppy - hit any key twice when ready."
+        db 13, 10, 0
+msg_nofile:
+        ascii "file not found"
+        db 13, 10, 13, 10
+        ascii "cannot boot!"
+        db 13, 10
+        ascii "Insert bootable floppy - hit any key twice when ready."
+        db 13, 10, 0
 
-        org 0x2200
+        org 0x2300
 kern_name:
         ascii "coherent"
 banner1:
@@ -2444,7 +2517,7 @@ crtc_tab:
         db 6,0x19, 7,0x19, 8,0x02, 9,0x0D, 10,0x0B, 11,0x0C
         db 12,0, 13,0, 14,0, 15,0
 
-        org 0x2280
+        org 0x2380
 mmu_tab:
         db 0x00,0x00,0xFF,0x80, 0x17,0xE4,0xFF,0xC0, 0x02,0x00,0xFF,0x00, 0x03,0x00,0xFF,0x00, 0x04,0x00,0xFF,0x00, 0x05,0x00,0xFF,0x00, 0x06,0x00,0xFF,0x00, 0x07,0x00,0xFF,0x00
         db 0x08,0x00,0xFF,0xC0, 0x09,0x00,0xFF,0xC0, 0x0A,0x00,0xFF,0xC0, 0x0B,0x00,0xFF,0xC0, 0x0C,0x00,0xFF,0xC0, 0x0D,0x00,0xFF,0xC0, 0x0E,0x00,0xFF,0xC0, 0x0F,0x00,0xFF,0xC0
@@ -2459,7 +2532,7 @@ mmu_tab:
 ; param_data: seg-1 parameter block template+patches as found at phys
 ; 0x17E400..0x17FC2B (its bytes 0x1240..0x143F are overwritten at runtime
 ; with the last chain sector; the vector table is computed, not embedded)
-        org 0x2380
+        org 0x2480
 param_data:
         db 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00
         db 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00
