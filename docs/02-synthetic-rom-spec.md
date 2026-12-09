@@ -104,6 +104,17 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
    0x17FC2F) [C: real-ROM hires/lores entry-RAM diffs vs server;
    tests/test_boot_s8.py \u2014 entry RAM 0x80000..0x180000 byte-identical to
    the real ROM on both configs, command logs equal, SCC empty].
+9. **Deep login gate \u2014 DONE (S9)**: on a hires machine with hd AND floppy
+   both = the Coherent Vol 1 image, after the kernel parks in its idle
+   HALT (pc 0x300fc2) the session '/etc/getty' + Enter, 'root' + Enter,
+   'ls /hd' + Enter is driven with raw keyboard scan codes [C: oracle
+   tests/test_login_shell.py driver]; the user-mode write(4) syscall
+   stream (tapped via cpu._deliver_trap, char in regs[12]) is
+   byte-identical to the real ROM's session, including init's
+   'load: kv: device busy', the single-user '# ' prompt and the
+   identical '/hd: no such file or directory' for `ls /hd`; the PDMAC
+   command log over the whole session is identical too
+   [C: local real-ROM run; tests/test_boot_s9.py].
 
 ## 4. Build milestones (each gated, spec-before-code)
 
@@ -115,6 +126,7 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
 | S4 | Manual-boot path, floppy path [TBD] | login gate, aux-login gate, and the 7b full-machine gate: server boot → serial login → mount → `ls /hd`, transcript byte-identical to Python reference @ `0c58b81` |
 | S7 | Manual-boot FAILURE path (retry + message + park) | command log + SCC transcript byte-identical to the real ROM on failing images (tests/test_boot_s7.py) |
 | S8 | Video configs (hires/lores) + fd-first boot | entry RAM 0x80000..0x180000 byte-identical to the real ROM on both configs; 124 commands all fd; SCC empty (tests/test_boot_s8.py) |
+| S9 | Deep login gate (hires, hd+floppy, getty/root/`ls /hd` session) | write(4) console stream + PDMAC command log byte-identical to the real ROM's session (tests/test_boot_s9.py) |
 
 ## 5. Source layout
 
