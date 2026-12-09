@@ -50,15 +50,25 @@ real boot's RAM at kernel entry, re-verified byte-exact at S5]
 - chain reads i≥2 (1235, 1236, …, 1353) land at `0x805D0 + (i-2)*0x200`
   for i=2..109 (exact 512/512 each, including i=2 at 0x805D0 — the real
   ROM copies that one cleanly despite the 0x080400 buffer overlap).
-- **chain-tail hole**: after offset 0xCE of the block landing at 0x8DDD0
-  (chain i=110, lba 1343) the destination stream skips 0x162 bytes:
-  bytes 0xCE..0x1FF of that block land at 0x8E000..0x8E131, and blocks
-  i=111..119 (1344..1352) land at `0x8E132 + (i-111)*0x200`.  The first
-  kernel read that observes this is phys 0x8E000 (seg 0x31:0) at kernel
-  pc 0x3022da — real 0x30 vs 0x00 without the hole [C: lockstep
-  read-stream diff].  [TBD] structural decode of the 0x162 hole from the
-  load table (the walk at 0x1206..0x1214 does `ldl rrd,@rs; add rd,rs`,
-  i.e. per-entry destination increments from a table).
+- **chain-tail hole — structurally decoded**: the kernel header (slot[0]
+  sector, lba 1234) carries a u16 LE field at sector offset 0x0A =
+  **B = 0xDE9E**, the file offset where the seg-0x31 part of the kernel
+  begins [C: disk lba 1234 bytes 0x0A..0x0B = `9e de`; verified against
+  every observed placement].  The chain stream is staged at 0x90000+ and
+  copied down to 0x80000+, and the placement rule is purely a function
+  of the running file offset f (chain block i≥2 has f = 0x5D0+(i-2)*0x200):
+  - f < B: dest = 0x80000+f (seg 0x30);
+  - f ≥ B: dest = 0x8E000+(f-B) (seg 0x31 base 0x08E0);
+  - f < B < f+0x200: the block straddles B and is split there.
+  This reproduces the empirical map exactly: i=2..109 at 0x805D0.. (f =
+  0x5D0..0xDBD0 < B), i=110 (f=0xDDD0) split at B-f = 0xCE (head to
+  0x8DDD0..0x8DE9D, tail 0x132 bytes to 0x8E000..0x8E131), i=111..119 at
+  0x8E132+0x200k (f = 0xDFD0..0xF1D0-0x200 ≥ B), last block i=120
+  (f=0xF1D0) at 0x8F332.  The first kernel read that observes the hole is
+  phys 0x8E000 (seg 0x31:0) at kernel pc 0x3022da — real 0x30 vs 0x00
+  without the hole [C: lockstep read-stream diff].  Implemented
+  structurally in `copy_block` (scratch cells 0x0F0600 = B, 0x0F0602 = f;
+  comparisons must be **unsigned** — B=0xDE9E reads as negative signed).
 - the last chain block (i=120, lba 1353) is **truncated**: only its
   first 0x18A bytes land (at 0x8F332); the tail stays zero [C: file size
   from the inode].
@@ -141,6 +151,8 @@ register file programmed, CIO2 odd ports zeroed, console SCC register
 block as at pc 0xbf2).
 
 Remaining [TBD]: none for the server-config boot gate. Open items for
-broader coverage: the structural decode of the chain-tail 0x162 hole and
-of the seg-1 parameter block / vector table contents (currently embedded
-verbatim [C]), and non-server configs (lo-res/hi-res video probes).
+broader coverage: the seg-1 parameter block / vector table contents
+(currently embedded verbatim [C]), the inode size-field decode (the
+0x18A truncation of the last chain block / file size 0xF35A is pinned
+empirically, not yet located in the inode), and non-server configs
+(lo-res/hi-res video probes).
