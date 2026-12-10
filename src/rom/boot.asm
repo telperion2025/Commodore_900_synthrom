@@ -680,17 +680,49 @@ cb_words:
 mmu_kernel:
         lda rr4, mmu_tab
         ld r2, #0
+        ; seg-1 / seg-0x3F base is RAM-size dependent: base = (top>>8)-0x1C
+        ; where top = (count+8)<<16 [C: 512K entry RAM puts the param
+        ; block at phys 0xFE400, 1MB at 0x17E400]
+        lda rr6, 0x0F0614
+        ldb r15b, @r6           ; count is stored as a byte -> lo(r7)
+        ld r8, r7               ; r8 = populated segments from seg 8
+        ld r12, #8
+        add r12, r8             ; r12 = top segment number
+        sla r12, #8             ; r12 = top >> 8 (base units)
+        ld r13, #0x1C
+        sub r12, r13            ; r12 = base (e.g. 0x17E4 at 1 MB)
 mk_loop:
         ld r3, r2
         soutb 0x01FC, r11b       ; SAR = seg
         ld r3, #0
         soutb 0x20FC, r11b       ; DSC = 0
+        ld r3, #1               ; segs 1 and 0x3F take the computed base
+        cp r2, r3
+        jr E, mk_seg1
+        ld r3, #0x3F
+        cp r2, r3
+        jr NE, mk_notseg1
+mk_seg1:
+        ld r10, r2              ; save seg counter across the div
+        ld r7, r12
+        ld r6, #0
+        ld r2, #0x100
+        div rr6, r2             ; r7 = base>>8, r6 = base&0xFF
+        ld r2, r10
+        ldb r11b, r15b          ; r15b = lo(r7) = base high byte
+        soutb 0x08FC, r11b
+        ldb r11b, r14b          ; r14b = lo(r6) = base low byte
+        soutb 0x08FC, r11b
+        inc r5, #2              ; consumed two table bytes
+        jr AL, mk_limit
+mk_notseg1:
         ldb r6b, @r4
         inc r5, #1
         soutb 0x08FC, r6b        ; base high
         ldb r6b, @r4
         inc r5, #1
         soutb 0x08FC, r6b        ; base low
+mk_limit:
         ldb r6b, @r4
         inc r5, #1
         soutb 0x09FC, r6b        ; limit
@@ -745,6 +777,30 @@ ip_kl:
         inc r3, #2
         dec r10, #1
         jr NE, ip_kl
+        ; RAM-size-dependent param-block fields [C: real ROM entry RAM at
+        ; 512K..1536K]: pb+0x11E2 = seg-1 base hi byte (count+7),
+        ; pb+0x1212 = pb+0x17F2 = count/4 + 2.  Uses r0-r3, r6-r8, r10.
+        lda rr6, 0x0F0614
+        ldb r8b, @r6            ; r0 = segment count (stored as a byte)
+        ld r8, r0
+        ldb @r6, r0b            ; clear the cell (hi(r0) = 0) [C: real = 0]
+        ld r7, r8
+        add r7, #7              ; seg-1 base hi = (top>>8)-0x1C high byte
+        ld r6, r7
+        lda rr2, 0x111E2        ; logical seg 1 off 0x11E2
+        ldb @r2, r14b           ; r14b = lo(r6)
+        ld r7, r8
+        ld r6, #0
+        ld r2, #4
+        div rr6, r2             ; r7 = count/4
+        add r7, #2
+        ld r6, r7
+        lda rr2, 0x11212
+        ldb @r2, r14b
+        lda rr2, 0x1121A
+        ldb @r2, r14b
+        lda rr2, 0x117F2
+        ldb @r2, r14b
         ; param-block u32 table at seg-1 off 0x15C8 (138 entries), generated
         ; by the real ROM's loops at 0x45f2/0x1f7e [C]: values 0x4D2, 0, 0,
         ; 0x4D3..0x4D9, 0x4DB, 0x4D0, 0x4DC..0x559 (BE longs)
@@ -1049,29 +1105,39 @@ vp_done:
         ret
 
 ; --- ram_size: probe segments 8..31 at offset 0 with 0x5555/0xAAAA
-;     [C: docs/07 section 2, RAM_check pattern]; r8 = count
+;     (restoring 0 afterwards so entry RAM has no probe residue)
+;     [C: docs/07 section 2, RAM_check pattern]; r8 = count, also saved
+;     to scratch cell 0x0F0614 for mmu_kernel
 ram_size:
-        lda rr2, 0x080000
-        ld r8, #0
+        lda rr2, 0x080000       ; first RAM segment
+        lda rr6, 0x00010000     ; one 64K segment
+        ld r8, #0               ; populated count
+        ld r5, #0               ; probed count
 rprobe:
-        ld r6, #0x5555
-        ld @r2, r6
-        ld r7, @r2
-        cp r7, #0x5555
-        jr NE, rdone
-        ld r6, #0xAAAA
-        ld @r2, r6
-        ld r7, @r2
-        cp r7, #0xAAAA
+        ld r7, #0x5555
+        ld @r2, r7
+        ld r9, @r2
+        cp r9, #0x5555
+        jr NE, rdone            ; first absent segment ends the probe
+        ld r7, #0xAAAA
+        ld @r2, r7
+        ld r9, @r2
+        cp r9, #0xAAAA
         jr NE, rdone
         inc r8, #1
-        ld r6, #0x0100
-        add r2, r6              ; next segment
-        ld r6, #0x2000
-        cp r2, r6
-        jr LT, rprobe
+        ld r7, #0
+        ld @r2, r7              ; leave offset 0 clean
+        inc r5, #1
+        ld r7, #24              ; segments 8..31 max
+        cp r5, r7
+        jr GE, rdone
+        addl rr2, rr6           ; next segment
+        jr AL, rprobe
 rdone:
-        ret
+        lda rr2, 0x0F0614
+        ld r6, r8
+        ldb @r2, r14b           ; save populated-segment count (byte; the
+        ret                     ; neighbour cell stays 0 as in real entry RAM)
 
 ; --- putdec: print r0 as decimal; digits LSD-first into digbuf (RAM),
 ;     then emitted in reverse [C: divw rem->high word, quot->low word]
@@ -2774,7 +2840,7 @@ msg_nofile:
         ascii "Insert bootable floppy - hit any key twice when ready."
         db 13, 10, 0
 
-        org 0x2600
+        org 0x2700
 kern_name:
         ascii "coherent"
 banner1:
@@ -2792,7 +2858,7 @@ crtc_tab:
         db 6,0x19, 7,0x19, 8,0x02, 9,0x0D, 10,0x0B, 11,0x0C
         db 12,0, 13,0, 14,0, 15,0
 
-        org 0x2680
+        org 0x2780
 mmu_tab:
         db 0x00,0x00,0xFF,0x80, 0x17,0xE4,0xFF,0xC0, 0x02,0x00,0xFF,0x00, 0x03,0x00,0xFF,0x00, 0x04,0x00,0xFF,0x00, 0x05,0x00,0xFF,0x00, 0x06,0x00,0xFF,0x00, 0x07,0x00,0xFF,0x00
         db 0x08,0x00,0xFF,0xC0, 0x09,0x00,0xFF,0xC0, 0x0A,0x00,0xFF,0xC0, 0x0B,0x00,0xFF,0xC0, 0x0C,0x00,0xFF,0xC0, 0x0D,0x00,0xFF,0xC0, 0x0E,0x00,0xFF,0xC0, 0x0F,0x00,0xFF,0xC0
@@ -2807,7 +2873,7 @@ mmu_tab:
 ; param_data: seg-1 parameter block template+patches as found at phys
 ; 0x17E400..0x17FC2B (its bytes 0x1240..0x143F are overwritten at runtime
 ; with the last chain sector; the vector table is computed, not embedded)
-        org 0x2780
+        org 0x2880
 param_data:
         db 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00
         db 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00

@@ -67,9 +67,8 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
 6. **Disk boot**: build the PDMAC command block at physical 0x080000, ring
    the doorbell (nonzero write to port 0x0500–0x05FF [C]), wait for
    completion, then chain-load the Coherent kernel into RAM verbatim
-   [C: doorbell trace in test_storage_pdmac] and jump to it. Floppy boot
-   path exists in the real ROM (boot PC 0x232 [C]) — **lower priority
-   [TBD]**, hard-disk boot is the gate.
+   [C: doorbell trace in test_storage_pdmac] and jump to it. Floppy-first
+   boot and the fallback/failure variants are DONE (S8, S10).
 7. **Manual-boot path — DONE (S7)**: on disk-boot failure the real ROM
    delays ~15.0M steps (measured 15,001,563..15,002,294), retries the hd
    probe once (SetDriveParams lba 0 + READ lba 2, plus READ lba 25 if the
@@ -125,6 +124,16 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
    straight to hd [C: fd_badsig capture].  tests/test_boot_s10.py —
    command logs and SCC transcripts byte-identical to the real ROM on
    all variants.
+11. **RAM-size independence — DONE (S11)**: the ROM probes segments
+   8..31 at offset 0 (0x5555/0xAAAA, restoring 0) and prints
+   "<count*64>K OK"; the seg-1 parameter block goes to phys
+   top-0x1C00 (0xFE400 at 512K, 0x17E400 at 1MB), and the MMU seg-1 /
+   seg-0x3F base is computed as (top>>8)-0x1C [C: real-ROM entry RAM at
+   512/768/1024/1536K].  Param-block fields pb+0x11E2 = segcount+7,
+   pb+0x1212 = pb+0x121A = pb+0x17F2 = segcount/4+2 are patched at
+   runtime.  Entry RAM byte-identical at all four sizes
+   (tests/test_boot_s11.py).  The real ROM does not boot below 512K and
+   hangs at 2MB — known boundary, not replicated.
    [C: local real-ROM run; tests/test_boot_s9.py].
 
 ## 4. Build milestones (each gated, spec-before-code)
@@ -134,11 +143,12 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
 | S1 | PSA + reset path + SCC init + banner | boot-block gate: synthetic ROM resets, executes, prints banner on SCC — transcript byte-identical to the real ROM's boot-block output |
 | S2 | RAM sizing + MMU + CIO/CRTC init | screen decode + memory-census checks match the real ROM run; mmu-wiring/board suites pass with `rom_image=` synthetic image |
 | S3 | PDMAC disk boot + kernel chain-load | kernel-boot gate: Coherent starts booting; PDMAC `command_log` tuples identical to the real-ROM run [C: command-block logs are a pinned gate] |
-| S4 | Manual-boot path, floppy path [TBD] | login gate, aux-login gate, and the 7b full-machine gate: server boot → serial login → mount → `ls /hd`, transcript byte-identical to Python reference @ `0c58b81` |
+| S4 | Manual-boot path, floppy path (DONE: S7/S10) | login gate, aux-login gate, and the 7b full-machine gate: server boot → serial login → mount → `ls /hd`, transcript byte-identical to Python reference @ `0c58b81` |
 | S7 | Manual-boot FAILURE path (retry + message + park) | command log + SCC transcript byte-identical to the real ROM on failing images (tests/test_boot_s7.py) |
 | S8 | Video configs (hires/lores) + fd-first boot | entry RAM 0x80000..0x180000 byte-identical to the real ROM on both configs; 124 commands all fd; SCC empty (tests/test_boot_s8.py) |
 | S9 | Deep login gate (hires, hd+floppy, getty/root/`ls /hd` session) | write(4) console stream + PDMAC command log byte-identical to the real ROM's session (tests/test_boot_s9.py) |
 | S10 | Floppy fallback + failure variants (fd_nodir, fd_badsig, both-empty) | command log + SCC transcript byte-identical to the real ROM on every variant (tests/test_boot_s10.py) |
+| S11 | RAM-size independence (512/768/1024/1536K) | entry RAM + SCC + command log byte-identical to the real ROM at every size (tests/test_boot_s11.py) |
 
 ## 5. Source layout
 
