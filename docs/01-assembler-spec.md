@@ -103,9 +103,10 @@ arbiter per Python repo docs/08 §2]
 - `rd`/`rbd` nibble = register number 0–15; byte registers use the low-byte
   encoding `rbd` = register pair nibble per the Z8001 byte-register rule
   (r0b–r7b = r0–r7 high byte, r8b–r15b = r0–r7 low byte) — the handler
-  tokens already fix the slot, `asm()` just needs the number [TBD: verify
-  byte-register nibble convention against the conformance suite's usage
-  before first emit].
+  tokens already fix the slot, `asm()` just needs the number [C: pinned by
+  execution — `ldb r8b, @r2` observably loads r0's low byte, so
+  r8b–r15b = lo(r0)–lo(r7); confirmed on the native core during the
+  S8/S9 boot gates].
 - Condition codes: the `cccc` nibble values for `F,LT,GT,ULE,GE,ULT,UGE,OV,
   NOV,PL,MI,NE,E,AL` are resolved exactly from the `jp cc,...` /
   `tcc cc,...` entries in `opmap.json` at assembler-build time — the decode

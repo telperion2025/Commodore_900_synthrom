@@ -37,8 +37,26 @@ Kernel parks in HALT at 0x300fc2.
 - Indirect block (slot 10 = 1242): 256 × u16 **LE** entries
   `[0, 1243, 0, 1232, 0, 1244, ...]` (the earlier BE reading was wrong).
   128 nonzero entries exist (up to 1369) but the ROM reads only the
-  first 112 nonzero [C: pinned by the command log; the exact size-field
-  decode in the inode remains [TBD]].
+  first 112 nonzero, and truncates the last chain block to 0x18A bytes
+  [C: pinned by the command log + entry-RAM diff].
+- **Size derivation — traced (real-ROM read/write + register trace,
+  pcs 0x1ef0/0x1b96/0x1c20–0x1c60, counter cell phys 0x17F596)**:
+  the load is bounded by a byte countdown, NOT by an inode size field
+  (mutating inode bytes 8/10/11/0x2E/0x2F leaves the real ROM's command
+  log unchanged).  The countdown starts at **B** (= u16 LE at
+  entry-block offset 0x0A = 0xDE9E) and decrements 0x200 per sector
+  read: `de9e dcce … 02ce 00ce 0000`, then reloads **0x14BC** at
+  the B boundary and continues `14bc 138a 118a … 38a 18a`.  The
+  reload value is computed at pc 0x1c34–0x1c36 as
+  **u16le(entry+0x16) + u16le(entry+0x1A)** = 0x034C + 0x1170 = 0x14BC
+  (kernel-header words in the entry block lba 1234; offsets 0x14/0x18
+  are zero — an earlier hex-dump misread).  Hence file size
+  SIZE = B + 0x14BC = 0xF35A; chain blocks are read while their file
+  offset f (= 0x5D0 + (i-2)*0x200) < SIZE — giving exactly the 112
+  indirect reads — and the last block (f = 0xF1D0) is truncated to
+  SIZE - f = 0x18A.  Implemented structurally in `load_kernel` /
+  `copy_block` (scratch cell 0x0F0604 = SIZE; indirect loop stops when
+  f >= SIZE unsigned; last-block copy length = SIZE - f).
 
 ## 3. Empirical block→destination map [C: exact 512-byte matches in the
 real boot's RAM at kernel entry, re-verified byte-exact at S5]
@@ -130,11 +148,19 @@ disassembly]:
   bytes 0x1240..0x143F are a **copy of the last chain sector (lba 1353)**
   — `copy_block` saves that sector to seg-15 scratch 0x0F0800 when it
   processes the final block, and `install_parms` copies it to seg-1
-  offset 0x1240 (so this region is correct for any disk image).  The
-  remaining ~340 patch bytes (pointer table 0x112C..0x123F, computed
-  u32 table 0x15C8..0x17EF, small fields) are still embedded in
-  `param_data` [TBD: decode the generator loops at pcs 0x1f7e, 0x11ac,
-  0x176e, 0x193c, 0x1af6, 0x1dca, …].
+  offset 0x1240 (so this region is correct for any disk image);
+- the u32 table at param-block offset 0x15C8..0x17EF (138 BE-long
+  entries: 0x4D2, 0, 0, 0x4D3..0x4D9, 0x4DB, 0x4D0, 0x4DC..0x559) is
+  **generated** by `install_parms` (`ut_st`) [C: the real ROM's loops at
+  0x45f2/0x1f7e increment a counter per entry].  The remaining ~340 patch
+  bytes (pointer table 0x112C..0x123F etc.) are link-time constants:
+  the real ROM's straight-line builder (store sites at pcs 0x1124..0x20b6)
+  loads them as register constants — the values appear nowhere as data
+  in ROM or on disk [C: byte-searched].  Embedding them in `param_data`
+  is therefore equivalent to the real ROM's own approach; no further
+  structure exists to derive.  (Block placement itself is RAM-size
+  dependent — the seg-1 base 0x17E4 sits just under the top of 1 MB —
+  covered by the non-server-configs item below.)
 
 Verified [C: S5 gate, tests/test_boot_s5.py]: entry RAM phys
 0x80000..0x180000 is byte-identical to the real ROM's; the lockstep
@@ -160,9 +186,11 @@ state at entry matches (CIOs out of reset via the MICR write, CIO1
 register file programmed, CIO2 odd ports zeroed, console SCC register
 block as at pc 0xbf2).
 
-Remaining [TBD]: none for the server-config boot gate. Open items for
-broader coverage: the remaining param-block patch fields (~340 bytes,
-see section 6), the inode size-field decode (the 0x18A truncation of
-the last chain block / file size 0xF35A is pinned empirically, not yet
-located in the inode), and non-server configs (lo-res/hi-res video
-probes).
+Remaining [TBD]: none for the server-config boot gate. The load-size
+question is closed (section 2): SIZE = B + u16le(entry+0x16) +
+u16le(entry+0x1A) from the kernel header, not the inode; the 112 indirect
+reads and the 0x18A truncation derive from it structurally. Hires/lores
+video configs and fd-first boot are done (S8), the interactive login
+session is byte-identical (S9). Open items for broader coverage:
+RAM sizes above 1MB (2MB hangs inside the real ROM's own memory
+test).

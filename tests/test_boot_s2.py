@@ -1,8 +1,11 @@
 """S2 gate (docs/02 section 4): on a full lores machine the synthetic ROM
-prints the banner + sized memory line on the SCC console, programs the
-CRTC register file with HD6845_PARAMS, and enables the Z8010 MMU with the
-expected descriptors. All observable state is checked against the
-pins in Commodore_900/docs/07 sections 2, 4, 5."""
+detects the console video card (VRAM probe at 0x370000 succeeds), so the
+ROM console is the video screen and the SCC stays silent [C: real-ROM
+lores/hires early-boot trace: SCC empty, banner on the video screen;
+the banner text itself is pinned by S1 on the server config]. It still
+programs the CRTC register file with HD6845_PARAMS and enables the
+Z8010 MMU with the expected descriptors. All observable state is
+checked against the pins in Commodore_900/docs/07 sections 2, 4, 5."""
 
 import os
 import sys
@@ -49,10 +52,8 @@ def test_s2():
     check('S2: no core error', err is None, repr(err))
     check('S2: reached disk boot after init', cpu.pc == stop, hex(cpu.pc))
     text = board.scc_console.text()
-    check('S2: banner on SCC',
-          'Commodore C900 diagnostics V1.0 (6/14/85)' in text, repr(text))
-    check('S2: memory line on SCC (1024K)', 'Memory test: 1024K OK' in text,
-          repr(text))
+    check('S2: SCC silent on video configs (console is the screen)',
+          text == '', repr(text))
     crtc = board.video.crtc
     check('S2: CRTC R0/R1/R6/R9 programmed',
           crtc.regs[0] == 0x61 and crtc.regs[1] == 0x50

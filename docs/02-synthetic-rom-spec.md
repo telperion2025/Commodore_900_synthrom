@@ -67,12 +67,90 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
 6. **Disk boot**: build the PDMAC command block at physical 0x080000, ring
    the doorbell (nonzero write to port 0x0500–0x05FF [C]), wait for
    completion, then chain-load the Coherent kernel into RAM verbatim
-   [C: doorbell trace in test_storage_pdmac] and jump to it. Floppy boot
-   path exists in the real ROM (boot PC 0x232 [C]) — **lower priority
-   [TBD]**, hard-disk boot is the gate.
-7. **Manual-boot path**: on disk-boot failure the real ROM prints
-   "Manual boot required - hit any key twice when ready." and waits in the
-   failure handler [C] — implement for behavioural parity.
+   [C: doorbell trace in test_storage_pdmac] and jump to it. Floppy-first
+   boot and the fallback/failure variants are DONE (S8, S10).
+7. **Manual-boot path — DONE (S7)**: on disk-boot failure the real ROM
+   delays ~15.0M steps (measured 15,001,563..15,002,294), retries the hd
+   probe once (SetDriveParams lba 0 + READ lba 2, plus READ lba 25 if the
+   boot-block signature was valid), delays ~15.0M steps again, prints
+   "bad file type\r\n\r\ncannot boot!\r\nInsert bootable floppy - hit any
+   key twice when ready.\r\n" (bad signature) or "file not found\r\n…"
+   (kernel missing from the root dir), then parks waiting for keys [C:
+   command log + SCC transcript timing on failing images;
+   tests/test_boot_s7.py — command log and SCC transcript byte-identical
+   to the real ROM].
+8. **Video configs + fd-first boot \u2014 DONE (S8)**: the ROM first probes the
+   console video card by write/read-back on the VRAM windows (0x3E0000
+   hires, then 0x370000 lores; write 0xFF/read, write 0x00/read; present
+   iff both read-backs match \u2014 open bus reads 0xFF, so a missing card
+   fails the second read) [C: real-ROM probe at pc 0x0CD6]. The mode is
+   kept in scratch word 0x0F0610 (0 none / 1 hires / 2 lores): on video
+   configs the banner/diagnostics go to the video console and the SCC
+   transcript stays empty [C: real-ROM hires/lores early-boot trace], and
+   `install_parms` applies the video-config param-block patches (below)
+   \u2014 the mode is saved in a register BEFORE the entry-clear of
+   0x0F0610/0x0F0612. With a floppy image attached the ROM boots from the
+   floppy: fd READ lba 2 validates the boot-block signature and the whole
+   chain loads over fd (124 commands, all fd, no hd SetDriveParams);
+   without a floppy it falls back to hd [C: real-ROM command logs].
+   Param-block patch bytes (server template \u2192 hires/lores), verified
+   byte-identical in entry RAM: pb+0x041E=00, 0x0614=3A/00, 0x0615=
+   template/08, 0x0616=80/00, 0x0617=00, 0x1135=1C, 0x1139=10, 0x115F=01,
+   0x11A5=84, 0x11A7=31, 0x11CB=7B, 0x11CF=AE, 0x11D3=7C, 0x11D5=31,
+   0x11E1=7C, 0x11EA=00, 0x11EC=01, 0x11ED=C0, 0x11EE=02, 0x11F5=00,
+   0x11F9=76, 0x120C=11, 0x120D=EE, 0x123B=03, 0x1440=66, 0x1559=00,
+   0x17FF/0x1800=01 00 hires / 00 01 lores, 0x182F=01 (video flag, phys
+   0x17FC2F) [C: real-ROM hires/lores entry-RAM diffs vs server;
+   tests/test_boot_s8.py \u2014 entry RAM 0x80000..0x180000 byte-identical to
+   the real ROM on both configs, command logs equal, SCC empty].
+9. **Deep login gate \u2014 DONE (S9)**: on a hires machine with hd AND floppy
+   both = the Coherent Vol 1 image, after the kernel parks in its idle
+   HALT (pc 0x300fc2) the session '/etc/getty' + Enter, 'root' + Enter,
+   'ls /hd' + Enter is driven with raw keyboard scan codes [C: oracle
+   tests/test_login_shell.py driver]; the user-mode write(4) syscall
+   stream (tapped via cpu._deliver_trap, char in regs[12]) is
+   byte-identical to the real ROM's session, including init's
+   'load: kv: device busy', the single-user '# ' prompt and the
+   identical '/hd: no such file or directory' for `ls /hd`; the PDMAC
+   command log over the whole session is identical too
+10. **Floppy fallback + failure variants — DONE (S10)**: fd boot-block
+   signature valid but "coherent" absent from the FD root dir → the ROM
+   falls back to hd IMMEDIATELY (no delay, no message): fd READ 2,
+   fd READ 25, hd SetDriveParams, hd READ 2/25, ... [C: fd_nodir image
+   + valid hd].  If both root dirs lack the kernel, the S7 failure path
+   runs with an hd retry even though fd was probed first (8 commands:
+   fd 2, fd 25, hd 12/2/25, ~15M delay, hd 12/2/25, ~15M, "file not
+   found", park) [C: fd_nodir+hd_nodir capture].  fd sig invalid →
+   straight to hd [C: fd_badsig capture].  tests/test_boot_s10.py —
+   command logs and SCC transcripts byte-identical to the real ROM on
+   all variants.
+11. **RAM-size independence — DONE (S11)**: the ROM probes segments
+   8..31 at offset 0 (0x5555/0xAAAA, restoring 0) and prints
+   "<count*64>K OK"; the seg-1 parameter block goes to phys
+   top-0x1C00 (0xFE400 at 512K, 0x17E400 at 1MB), and the MMU seg-1 /
+   seg-0x3F base is computed as (top>>8)-0x1C [C: real-ROM entry RAM at
+   512/768/1024/1536K].  Param-block fields pb+0x11E2 = segcount+7,
+   pb+0x1212 = pb+0x121A = pb+0x17F2 = segcount/4+2 are patched at
+   runtime.  Entry RAM byte-identical at all four sizes
+   (tests/test_boot_s11.py).  Below 512K the real ROM's memory test
+   rejects the machine — replicated (S12); 2MB hangs inside the real
+   ROM itself, not replicated.
+12. **Sub-512K RAM rejection — DONE (S12)**: the memory test requires
+   all of segments 8..0x0F; on the first missing segment the ROM prints
+   "
+RAM ERROR   BANK:CHIP= XX
+" (XX = 2*(8+count), two uppercase
+   hex digits: 12/14/18/1C at 64/128/256/384K) then "Manual boot
+   required - hit any key twice when ready.
+", issues no disk
+   commands and parks in its key-wait loop [C: real-ROM transcripts].
+   The initial stack also drops from seg 15 to min(0x0F, top-1) when
+   RAM is small (seg 15 is not populated below 512K), and the video
+   mode cell is mirrored to seg 8 for the same reason.
+   tests/test_boot_s12.py — SCC byte-identical to the real ROM at all
+   four failing sizes.  2MB hangs inside the real ROM itself (not
+   replicated).
+   [C: local real-ROM run; tests/test_boot_s9.py].
 
 ## 4. Build milestones (each gated, spec-before-code)
 
@@ -81,7 +159,13 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
 | S1 | PSA + reset path + SCC init + banner | boot-block gate: synthetic ROM resets, executes, prints banner on SCC — transcript byte-identical to the real ROM's boot-block output |
 | S2 | RAM sizing + MMU + CIO/CRTC init | screen decode + memory-census checks match the real ROM run; mmu-wiring/board suites pass with `rom_image=` synthetic image |
 | S3 | PDMAC disk boot + kernel chain-load | kernel-boot gate: Coherent starts booting; PDMAC `command_log` tuples identical to the real-ROM run [C: command-block logs are a pinned gate] |
-| S4 | Manual-boot path, floppy path [TBD], hires/lores configs | login gate, aux-login gate, and the 7b full-machine gate: server boot → serial login → mount → `ls /hd`, transcript byte-identical to Python reference @ `0c58b81` |
+| S4 | Manual-boot path, floppy path (DONE: S7/S10) | login gate, aux-login gate, and the 7b full-machine gate: server boot → serial login → mount → `ls /hd`, transcript byte-identical to Python reference @ `0c58b81` |
+| S7 | Manual-boot FAILURE path (retry + message + park) | command log + SCC transcript byte-identical to the real ROM on failing images (tests/test_boot_s7.py) |
+| S8 | Video configs (hires/lores) + fd-first boot | entry RAM 0x80000..0x180000 byte-identical to the real ROM on both configs; 124 commands all fd; SCC empty (tests/test_boot_s8.py) |
+| S9 | Deep login gate (hires, hd+floppy, getty/root/`ls /hd` session) | write(4) console stream + PDMAC command log byte-identical to the real ROM's session (tests/test_boot_s9.py) |
+| S10 | Floppy fallback + failure variants (fd_nodir, fd_badsig, both-empty) | command log + SCC transcript byte-identical to the real ROM on every variant (tests/test_boot_s10.py) |
+| S11 | RAM-size independence (512/768/1024/1536K) | entry RAM + SCC + command log byte-identical to the real ROM at every size (tests/test_boot_s11.py) |
+| S12 | Sub-512K RAM rejection (RAM ERROR + manual-boot wait) | SCC transcript + zero disk commands byte-identical to the real ROM at 64/128/256/384K (tests/test_boot_s12.py) |
 
 ## 5. Source layout
 

@@ -1,10 +1,11 @@
-"""S1 gate (docs/02 section 4): the synthetic ROM resets from its PSA,
-inits the SCC console and prints the diagnostics banner; the SCC
-transcript must equal the real ROM's boot-block prefix byte-for-byte
-[C: test_boot_coherent.py banner pins].
+"""S1 gate (docs/02 section 4): on the bare server config (no video
+card, so the VRAM probe fails open-bus and the ROM console is the SCC)
+the synthetic ROM resets from its PSA, inits the SCC console and prints
+the diagnostics banner; the SCC transcript must equal the real ROM's
+boot-block prefix byte-for-byte [C: test_boot_coherent.py banner pins].
 
-Runs on the oracle native core with minimal SCC I/O hooks:
-0x0101 read -> RR0 0x04 (TX ready), 0x0111 write -> transcript byte.
+Runs on the full oracle machine (config='server') so the video-probe
+open bus behaves exactly as on the real bare hardware.
 """
 
 import os
@@ -15,8 +16,7 @@ sys.path.insert(0, os.path.join(HERE, '..', 'src'))
 
 import z8asm  # noqa: E402
 from z8asm import Assembler  # noqa: E402
-
-kit = z8asm._load_kit()
+from c900.machine import make_machine  # noqa: E402  (oracle repo on path)
 
 PASS = [0]
 FAILURES = []
@@ -45,40 +45,18 @@ def boot_s1_image():
 def test_s1_banner():
     img, park = boot_s1_image()
     check('S1: image is 0x8000', len(img) == 0x8000, hex(len(img)))
-    c = kit.fresh()
-    c.mem[0:len(img)] = img
-    tx = bytearray()
-
-    def io_read_b(mode, addr):
-        if addr == 0x0101:
-            return 0x04                    # RR0: TX buffer empty
-        return 0xFF                        # open bus [C]
-
-    def io_read_w(mode, addr):
-        return 0xFFFF
-
-    def io_write_b(mode, addr, val):
-        if addr == 0x0111:
-            tx.append(val & 0xFF)
-
-    def io_write_w(mode, addr, val):
-        pass                               # WR0/WRn selects are byte writes
-
-    c.io_read_b = io_read_b
-    c.io_read_w = io_read_w
-    c.io_write_b = io_write_b
-    c.io_write_w = io_write_w
-    c.fcw = (img[2] << 8) | img[3]
-    c.pc = (img[6] << 8) | img[7]
-    check('S1: reset FCW from PSA', c.fcw == 0xC000, hex(c.fcw))
-    check('S1: reset PC from PSA', c.pc == 0x20, hex(c.pc))
-    for _ in range(20000):
-        c.step()
-        if c.pc == park:                   # reached disk_boot (S3)
+    cpu, bus, board = make_machine(config='server', boot_roms=None)
+    board.reset(rom_image=img)
+    check('S1: reset FCW from PSA', cpu.fcw == 0xC000, hex(cpu.fcw))
+    check('S1: reset PC from PSA', cpu.pc == 0x20, hex(cpu.pc))
+    for _ in range(300000):
+        board.step()
+        if cpu.pc == park:                   # reached disk_boot (S3)
             break
-    check('S1: reached disk boot after banner', c.pc == park, hex(c.pc))
+    check('S1: reached disk boot after banner', cpu.pc == park, hex(cpu.pc))
+    tx = board.scc_console.text().encode('latin-1')
     check('S1: SCC transcript starts with the boot-block banner',
-          bytes(tx).startswith(BANNER), repr(bytes(tx)))
+          tx.startswith(BANNER), repr(tx[:60]))
 
 
 def run():
