@@ -114,6 +114,17 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
    'load: kv: device busy', the single-user '# ' prompt and the
    identical '/hd: no such file or directory' for `ls /hd`; the PDMAC
    command log over the whole session is identical too
+10. **Floppy fallback + failure variants — DONE (S10)**: fd boot-block
+   signature valid but "coherent" absent from the FD root dir → the ROM
+   falls back to hd IMMEDIATELY (no delay, no message): fd READ 2,
+   fd READ 25, hd SetDriveParams, hd READ 2/25, ... [C: fd_nodir image
+   + valid hd].  If both root dirs lack the kernel, the S7 failure path
+   runs with an hd retry even though fd was probed first (8 commands:
+   fd 2, fd 25, hd 12/2/25, ~15M delay, hd 12/2/25, ~15M, "file not
+   found", park) [C: fd_nodir+hd_nodir capture].  fd sig invalid →
+   straight to hd [C: fd_badsig capture].  tests/test_boot_s10.py —
+   command logs and SCC transcripts byte-identical to the real ROM on
+   all variants.
    [C: local real-ROM run; tests/test_boot_s9.py].
 
 ## 4. Build milestones (each gated, spec-before-code)
@@ -127,6 +138,7 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
 | S7 | Manual-boot FAILURE path (retry + message + park) | command log + SCC transcript byte-identical to the real ROM on failing images (tests/test_boot_s7.py) |
 | S8 | Video configs (hires/lores) + fd-first boot | entry RAM 0x80000..0x180000 byte-identical to the real ROM on both configs; 124 commands all fd; SCC empty (tests/test_boot_s8.py) |
 | S9 | Deep login gate (hires, hd+floppy, getty/root/`ls /hd` session) | write(4) console stream + PDMAC command log byte-identical to the real ROM's session (tests/test_boot_s9.py) |
+| S10 | Floppy fallback + failure variants (fd_nodir, fd_badsig, both-empty) | command log + SCC transcript byte-identical to the real ROM on every variant (tests/test_boot_s10.py) |
 
 ## 5. Source layout
 

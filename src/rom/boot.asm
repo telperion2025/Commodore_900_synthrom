@@ -96,14 +96,33 @@ sig_fail:
         lda rr4, msg_badtype
         call puts
         jp AL, park
+; --- nofile_fail: "coherent" missing from the hd root dir (after any fd
+; fallback): ~15M-step delay, one hd probe retry (SetDriveParams + READ
+; lba 2 + READ lba 25), ~15M again, "file not found" message, park
+; [C: real-ROM cmd log + SCC transcript, fd_nodir+hd_nodir image]
+nofile_fail:
+        call delay15m
+        call do_hd_params
+        ld r1, #2
+        call do_hd_read
+        ld r1, #25
+        call do_hd_read
+        call delay15m
+        lda rr4, msg_nofile
+        call puts
+        jp AL, park
 
 ; --- disk_boot: PDMAC chain-load of Coherent [C: docs/07 sections 13-14,
 ; real-ROM command log + RAM map, docs/03].
 ; Command block at physical 0x080000 (hd) / +0x10 (fd); doorbell = any
 ; nonzero write to 0x0500-0x05FF; completion byte at cb+0x0C (0xFF armed).
-; Sequence: fd READ lba 2 (0x92, no floppy), hd 0x0C, hd READ lba 2
-; (boot block -> 0x080400, signature 00 80 00 00), then load_kernel:
-; hd READ lba 25 (root dir) -> find "coherent" -> inode sector
+; Sequence: fd READ lba 2 (0x92, no floppy); if the fd boot-block
+; signature is valid, fd READ lba 25 and find "coherent" there - if the
+; kernel is NOT in the fd root dir, fall back to hd immediately (no
+; delay, no message) [C: fd_nodir image + valid hd].  Otherwise hd
+; 0x0C (SetDriveParams), hd READ lba 2 (boot block -> 0x080400,
+; signature 00 80 00 00), then load_kernel: hd READ lba 25 (root dir)
+; -> find "coherent" -> inode sector
 ; lba 2+(ino-1)/8 -> 11 block slots (u16 LE, 3-byte stride from byte
 ; 13) -> indirect block (slot 10) read first, then nonzero direct
 ; slots, then nonzero u16-LE indirect entries while f < SIZE [C: docs/03
@@ -149,6 +168,9 @@ disk_boot:
         ld @r2, r1
         ld r1, #25              ; fd READ lba 25 (root dir)
         call read_dev
+        call find_coherent
+        cp r10, #0
+        jp E, hd_boot           ; fd sig ok but no kernel: silent hd fallback
         call load_kernel
         jp AL, boot_cont
 hd_boot:
@@ -176,6 +198,9 @@ hd_boot:
         ld @r2, r1
         ld r1, #25              ; hd READ lba 25 (root dir)
         call read_dev
+        call find_coherent
+        cp r10, #0
+        jp E, nofile_fail       ; kernel missing from hd root: S7 failure path
         call load_kernel
 boot_cont:
         call mmu_kernel         ; full MMU table as at real-ROM kernel entry [C]
@@ -232,44 +257,38 @@ ztop2:
 ; stack around read_hd); r0-r9 are scratch.  Scratch in seg 15 (never
 ; touched by chain copies): 0x0F0000 = inode copy, 0x0F0100 = indirect
 ; list.
-load_kernel:
+; --- find_coherent: search the dir sector at 0x080400 for "coherent";
+; returns r10 = inode number, 0 if absent.  Clobbers r0-r3, r6-r11.
+find_coherent:
         lda rr2, 0x080400       ; dir entry base
         ld r11, #32             ; entries per dir sector
-dir_loop:
+fc_loop:
         ld r8, r2
         ld r9, r3
         ld r0, #2
         add r9, r0              ; rr8 = entry name (entry+2)
         lda rr6, kern_name
         ld r10, #8
-name_cmp:
+fc_cmp:
         ld r0, #0
         ld r1, #0
         ldb r8b, @r8
         ldb r9b, @r6
         cp r0, r1
-        jr NE, dir_next
+        jr NE, fc_next
         inc r9, #1
         inc r7, #1
         dec r10, #1
-        jr NE, name_cmp
-        jr AL, dir_found
-dir_next:
+        jr NE, fc_cmp
+        jr AL, fc_found
+fc_next:
         ld r0, #16
         add r3, r0              ; rr2 -> next entry
         dec r11, #1
-        jr NE, dir_loop
-        call delay15m           ; "coherent" not found: real ROM delays
-        call do_hd_params       ; ~15M steps, retries the probe (incl.
-        ld r1, #2               ; READ lba 25), delays ~15M again, prints
-        call do_hd_read         ; "file not found", then parks
-        ld r1, #25              ; [C: cmd log + SCC transcript timing]
-        call do_hd_read
-        call delay15m
-        lda rr4, msg_nofile
-        call puts
-        jp AL, park
-dir_found:
+        jr NE, fc_loop
+        ld r10, #0              ; not found
+        ret
+fc_found:
         ld r8, r2
         ld r9, r3
         ld r0, #0
@@ -280,6 +299,11 @@ dir_found:
         ldb r8b, @r8            ; inode hi byte
         sla r0, #8
         or r10, r0              ; r10 = inode number
+        ret
+; --- load_kernel: in: r10 = inode number (from find_coherent); reads the
+; inode sector, then walks the block slots / indirect list as described
+; in the header comment above.
+load_kernel:
         dec r10, #1
         ld r1, r10
         ld r0, #0
