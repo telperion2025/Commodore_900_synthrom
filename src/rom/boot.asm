@@ -17,19 +17,46 @@
 
         org 0x20
 reset:
-        lda rr14, 0x0F0000      ; stack in segment 15 (motherboard DRAM [C])
+        lda rr14, 0x080000      ; provisional stack in seg 8 (always RAM)
         ld r15, #0xFFF0
         call video_probe        ; cell 0x0F0610 = 0 no video / 1 hires / 2 lores
         call scc_init
         call ram_size           ; r8 = populated 64K segments from seg 8 up
-        lda rr2, 0x0F0610       ; on video configs the ROM console is the
-        ld r1, @r2              ; video card: no SCC text [C: hires/lores
-        test r1                 ; entry SCC transcript is empty]
+        ; clear the provisional seg-8 stack residue [C: real entry RAM is
+        ; zero at the top of seg 8]
+        lda rr2, 0x08FFC0
+        ld r0, #0
+        ld r10, #32
+stk_clr:
+        ld @r2, r0
+        inc r3, #2
+        dec r10, #1
+        jr NE, stk_clr
+        ; final stack: segment min(0x0F, top-1) [C: seg 15 at >=512K as in
+        ; the real ROM's entry RAM; lower when RAM is small]
+        ld r1, #8
+        add r1, r8
+        dec r1, #1              ; r1 = top segment - 1
+        ld r2, #0x0F
+        cp r1, r2
+        jr LE, stk_min
+        ld r1, #0x0F
+stk_min:
+        ld r14, r1
+        sla r14, #8
+        ld r15, #0xFFF0
+        lda rr2, 0x080614       ; video mode (seg-8 mirror; seg 15 is not RAM
+        ld r1, @r2              ; below 512K) [C: on video configs the ROM
+        test r1                 ; console is the video card: no SCC text]
         jp NE, vp_after
         lda rr4, banner1
         call puts
         lda rr4, msg_mem
         call puts
+        ld r1, #8
+        cp r8, r1
+        jp LT, ram_error        ; fewer than 8 segments (<512K): the real
+                                ; ROM's memory test fails the first bank
         ld r1, r8               ; mult rr0,r2: dividend = (r0<<16)|r1
         ld r0, #0
         ld r2, #64
@@ -76,6 +103,45 @@ do_hd_params:
 ; (SetDriveParams + READ lba 2, plus READ lba 25 if the boot-block
 ; signature was valid), prints the failure message, and parks waiting
 ; for keys.
+; --- ram_error: memory test failed (fewer than 8 RAM segments, i.e.
+; <512K): "\r\nRAM ERROR   BANK:CHIP= XX\r\n" + "Manual boot required -
+; hit any key twice when ready.\r\n", then park [C: real-ROM SCC
+; transcript at 64/128/256/384K; XX = 2*(8+count) as two hex digits,
+; e.g. 18 at 256K, 1C at 384K; the real ROM stays in its key-wait loop
+; with no disk activity, so parking is observably identical]
+ram_error:
+        lda rr4, msg_ramerr
+        call puts
+        ld r0, r8
+        add r0, r0
+        add r0, #16             ; 2*(8+count) = 2 * first missing segment
+        call puthex2
+        lda rr4, msg_manual
+        call puts
+        jp AL, park
+; --- puthex2: print r0 as exactly two uppercase hex digits
+puthex2:
+        ld r1, r0
+        ld r0, #0
+        ld r2, #16
+        div rr0, r2             ; r1 = high nibble, r0 = low nibble
+        ld r10, r0
+        ld r0, r1
+        call puthex1
+        ld r0, r10
+        call puthex1
+        ret
+puthex1:                        ; r0 = 0..15 -> one hex digit via putchar
+        ld r6, r0
+        add r6, #0x30
+        ld r2, #10
+        cp r0, r2
+        jr LT, ph1
+        add r6, #7              ; digit >= 10: 'A'..'F'
+ph1:    sla r6, #8              ; putchar takes the char in r6b (hi of r6)
+        call putchar
+        ret
+
 ; --- delay15m: ~15.0M-step delay (3-instruction loop)
 delay15m:
         ld r0, #0x004C
@@ -1101,6 +1167,8 @@ vp_lo:
         ld r1, #2
 vp_done:
         lda rr2, 0x0F0610
+        ld @r2, r1
+        lda rr2, 0x080614       ; seg-8 mirror: seg 15 is not RAM below 512K
         ld @r2, r1
         ret
 
@@ -2825,6 +2893,14 @@ dlg_mmu:
 dlg_boot:
         ascii "Automatic boot in progress"
         db 13, 10, 0
+msg_ramerr:
+        db 13, 10
+        ascii "RAM ERROR   BANK:CHIP= "
+        db 0
+msg_manual:
+        db 13, 10
+        ascii "Manual boot required - hit any key twice when ready."
+        db 13, 10, 0
 msg_badtype:
         ascii "bad file type"
         db 13, 10, 13, 10
@@ -2840,7 +2916,7 @@ msg_nofile:
         ascii "Insert bootable floppy - hit any key twice when ready."
         db 13, 10, 0
 
-        org 0x2700
+        org 0x2800
 kern_name:
         ascii "coherent"
 banner1:
@@ -2858,7 +2934,7 @@ crtc_tab:
         db 6,0x19, 7,0x19, 8,0x02, 9,0x0D, 10,0x0B, 11,0x0C
         db 12,0, 13,0, 14,0, 15,0
 
-        org 0x2780
+        org 0x2900
 mmu_tab:
         db 0x00,0x00,0xFF,0x80, 0x17,0xE4,0xFF,0xC0, 0x02,0x00,0xFF,0x00, 0x03,0x00,0xFF,0x00, 0x04,0x00,0xFF,0x00, 0x05,0x00,0xFF,0x00, 0x06,0x00,0xFF,0x00, 0x07,0x00,0xFF,0x00
         db 0x08,0x00,0xFF,0xC0, 0x09,0x00,0xFF,0xC0, 0x0A,0x00,0xFF,0xC0, 0x0B,0x00,0xFF,0xC0, 0x0C,0x00,0xFF,0xC0, 0x0D,0x00,0xFF,0xC0, 0x0E,0x00,0xFF,0xC0, 0x0F,0x00,0xFF,0xC0
@@ -2873,7 +2949,7 @@ mmu_tab:
 ; param_data: seg-1 parameter block template+patches as found at phys
 ; 0x17E400..0x17FC2B (its bytes 0x1240..0x143F are overwritten at runtime
 ; with the last chain sector; the vector table is computed, not embedded)
-        org 0x2880
+        org 0x2A00
 param_data:
         db 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00
         db 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00

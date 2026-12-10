@@ -132,8 +132,24 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
    512/768/1024/1536K].  Param-block fields pb+0x11E2 = segcount+7,
    pb+0x1212 = pb+0x121A = pb+0x17F2 = segcount/4+2 are patched at
    runtime.  Entry RAM byte-identical at all four sizes
-   (tests/test_boot_s11.py).  The real ROM does not boot below 512K and
-   hangs at 2MB — known boundary, not replicated.
+   (tests/test_boot_s11.py).  Below 512K the real ROM's memory test
+   rejects the machine — replicated (S12); 2MB hangs inside the real
+   ROM itself, not replicated.
+12. **Sub-512K RAM rejection — DONE (S12)**: the memory test requires
+   all of segments 8..0x0F; on the first missing segment the ROM prints
+   "
+RAM ERROR   BANK:CHIP= XX
+" (XX = 2*(8+count), two uppercase
+   hex digits: 12/14/18/1C at 64/128/256/384K) then "Manual boot
+   required - hit any key twice when ready.
+", issues no disk
+   commands and parks in its key-wait loop [C: real-ROM transcripts].
+   The initial stack also drops from seg 15 to min(0x0F, top-1) when
+   RAM is small (seg 15 is not populated below 512K), and the video
+   mode cell is mirrored to seg 8 for the same reason.
+   tests/test_boot_s12.py — SCC byte-identical to the real ROM at all
+   four failing sizes.  2MB hangs inside the real ROM itself (not
+   replicated).
    [C: local real-ROM run; tests/test_boot_s9.py].
 
 ## 4. Build milestones (each gated, spec-before-code)
@@ -149,6 +165,7 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
 | S9 | Deep login gate (hires, hd+floppy, getty/root/`ls /hd` session) | write(4) console stream + PDMAC command log byte-identical to the real ROM's session (tests/test_boot_s9.py) |
 | S10 | Floppy fallback + failure variants (fd_nodir, fd_badsig, both-empty) | command log + SCC transcript byte-identical to the real ROM on every variant (tests/test_boot_s10.py) |
 | S11 | RAM-size independence (512/768/1024/1536K) | entry RAM + SCC + command log byte-identical to the real ROM at every size (tests/test_boot_s11.py) |
+| S12 | Sub-512K RAM rejection (RAM ERROR + manual-boot wait) | SCC transcript + zero disk commands byte-identical to the real ROM at 64/128/256/384K (tests/test_boot_s12.py) |
 
 ## 5. Source layout
 

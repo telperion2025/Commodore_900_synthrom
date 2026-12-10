@@ -192,6 +192,5 @@ u16le(entry+0x1A) from the kernel header, not the inode; the 112 indirect
 reads and the 0x18A truncation derive from it structurally. Hires/lores
 video configs and fd-first boot are done (S8), the interactive login
 session is byte-identical (S9). Open items for broader coverage:
-other RAM sizes below 512K / above 1MB (the real ROM itself fails
-there: <512K parks in the boot-failure path, 2MB hangs in its memory
+RAM sizes above 1MB (2MB hangs inside the real ROM's own memory
 test).
