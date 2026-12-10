@@ -9,7 +9,7 @@ emulator gates, not by matching ROM bytes.
 Sibling repos (the emulators this ROM is built and verified against):
 
 - [telperion2025/Commodore_900](https://github.com/telperion2025/Commodore_900) — Python reference emulator (behavioural oracle, test gates).
-- [telperion2025/Commodore_900_P](https://github.com/telperion2025/Commodore_900_P) — Free Pascal port (second oracle for differential traces).
+- [telperion2025/Commodore_900_V3](https://github.com/telperion2025/Commodore_900_V3) — Free Pascal port (canonical; second oracle for differential traces). [Commodore_900_P](https://github.com/telperion2025/Commodore_900_P) is archived (2026-12-10).
 
 **Read [docs/01-assembler-spec.md](docs/01-assembler-spec.md) and
 [docs/02-synthetic-rom-spec.md](docs/02-synthetic-rom-spec.md) first** — they
