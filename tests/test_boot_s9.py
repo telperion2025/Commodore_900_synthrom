@@ -31,8 +31,8 @@ z8asm._load_kit()  # puts the oracle repo on sys.path
 from c900.machine import make_machine  # noqa: E402
 from c900.storage.hdc import HardDiskController  # noqa: E402
 
-ORACLE = '/workspace/github__telperion2025__Commodore_900'
-ROM_DIR = '/workspace/github__telperion2025__Commodore_900_P/assets/roms'
+ORACLE = z8asm.oracle_repo()
+ROM_DIR = z8asm.rom_dir()
 ROM_LO = os.path.join(ROM_DIR, 'EPROM_C_900_boot-L_V_1.0.bin')
 ROM_HI = os.path.join(ROM_DIR, 'EPROM_C_900_boot-H_V_1.0.bin')
 IMAGE = os.path.join(ORACLE, 'assets', 'Coherent.0.7.3.Vol1.Hi.Res.bin')

@@ -49,6 +49,31 @@ def _oracle_repo():
     raise AsmError('Commodore_900 oracle repo not found; set Z8ASM_ORACLE')
 
 
+def oracle_repo():
+    """Public wrapper so tests locate the oracle repo portably."""
+    return _oracle_repo()
+
+
+def rom_dir():
+    """Locate the boot-EPROM directory for the real-ROM comparison gates.
+
+    Env C900_ROM_DIR wins; otherwise the sibling Commodore_900_P checkout's
+    assets/roms (the fetch_roms.sh target).  May not exist on a fresh clone
+    - callers must skip the real-ROM gates when the files are absent.
+    """
+    env = os.environ.get('C900_ROM_DIR')
+    if env:
+        return os.path.abspath(env)
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name in ('Commodore_900_P', 'github__telperion2025__Commodore_900_P'):
+        c = os.path.abspath(os.path.join(here, '..', '..', name,
+                                         'assets', 'roms'))
+        if os.path.isdir(c):
+            return c
+    return os.path.abspath(os.path.join(here, '..', '..', 'Commodore_900_P',
+                                        'assets', 'roms'))
+
+
 def _load_kit():
     root = _oracle_repo()
     for p in (root, os.path.join(root, 'tests')):
