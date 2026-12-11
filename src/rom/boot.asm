@@ -317,8 +317,10 @@ ztop2:
 ; entries), reads its inode sector lba 2+(ino-1)/8 at offset
 ; ((ino-1)%8)*64, then walks the 11 block slots (u16 LE at byte 13+3i):
 ; slot 10 (indirect block) read first, then direct slots 0..9 (zeros
-; skipped), then the indirect list (u16 LE entries, zeros skipped,
-; 112 on Vol1, derived from SIZE, not pinned]).  Persistent
+; are holes: not read, but they still take a block of file offset),
+; then the indirect list (canonical longs, lba = low word; read while
+; the file offset is below SIZE: 112 reads on Vol1 Hi.Res, 112 on
+; Low.Res plus its 10 hole-free direct slots).  Persistent
 ; state across issue calls lives in r10-r13/rr12 and rr2 (saved on the
 ; stack around read_hd); r0-r9 are scratch.  Scratch in seg 15 (never
 ; touched by chain copies): 0x0F0000 = inode copy, 0x0F0100 = indirect
@@ -416,7 +418,7 @@ dslot_loop:
         ld r0, #2
         add r3, r0              ; rr2 -> next slot (3-byte stride)
         cp r1, #0
-        jp E, dslot_next        ; long jump: slot body > 64 words
+        jp E, dslot_hole        ; hole: no read, file offset still advances
         push @r14, r2           ; keep slot ptr across read_hd
         push @r14, r3
         call read_dev
@@ -441,7 +443,13 @@ ientry_save:
         pop r2, @r14
         ; kernel header field: u16 LE at entry-block offset 0x0A = B, the
         ; file offset where the seg-0x31 part begins [C: decoded]; init
-        ; the chain file-offset cell f = 0x5D0 (first chain block).
+        ; the chain file-offset cell f = 0x1D0: slot k sits at file
+        ; offset k*0x200, i.e. f = k*0x200 - 0x30 (the 0x30-byte header
+        ; is dropped), so slot 1 has f = 0x1D0.  Holes (zero slots) are
+        ; not read but still advance f [C: Vol1 Hi.Res has holes at
+        ; slots 1-2, so its slot 3 lands at 0x805D0; Vol1 Low.Res has no
+        ; holes, so its slot 1 lands at 0x801D0 and slot 3's stub at
+        ; 0x80600 - real-ROM entry RAM on both disks].
         ; (rr2 = slot pointer lives across the dslot loop: save it)
         push @r14, r2
         push @r14, r3
@@ -457,8 +465,8 @@ ientry_save:
         lda rr2, 0x0F0600
         ld @r2, r1             ; cell B
         inc r3, #2
-        ld r1, #0x5D0
-        ld @r2, r1             ; cell f = 0x5D0
+        ld r1, #0x1D0
+        ld @r2, r1             ; cell f = 0x1D0 (slot 1)
         ; SIZE = B + u16le(entry+0x16) + u16le(entry+0x1A): the real ROM's
         ; byte countdown starts at B and reloads hdr@0x14+hdr@0x18 at the
         ; B boundary, so the chain covers exactly SIZE bytes and the last
@@ -494,19 +502,26 @@ ientry_save:
         pop r3, @r14
         pop r2, @r14
         jp AL, dslot_next       ; slot[0] body > 64 words: needs dsp16
+dslot_hole:
+        call f_skip             ; zero slot: f += 0x200, nothing read
+        jp AL, dslot_next
 dslot_norm:
         call copy_block
 dslot_next:
         dec r11, #1
         jp NE, dslot_loop      ; loop body > 64 words: needs dsp16
-        lda rr2, 0x0F0100       ; indirect list = seg-15 scratch copy
-        ld r10, #256            ; entry count
+        ; indirect list: 128 canonical longs (high word first, each word
+        ; LE); the lba is the low word at entry+2.  Entry j is file
+        ; block 10+j, so f keeps advancing by 0x200 per entry, holes
+        ; included (a zero entry is not read) [C: real-ROM command logs
+        ; on Vol1 Hi.Res and Low.Res; indirect holes [TBD]: none on the
+        ; Vol1 disks, treated like direct-slot holes].
+        lda rr2, 0x0F0102       ; indirect list = seg-15 scratch copy
+        ld r10, #128            ; entry count
 ind_loop:
-        call get_u16le          ; r1 = entry, rr2 -> entry+1
-        ld r0, #1
-        add r3, r0              ; rr2 -> next entry (u16, 2-byte stride)
-        cp r1, #0
-        jr E, ind_next
+        call get_u16le          ; r1 = entry lba, rr2 -> entry+3
+        ld r0, #3
+        add r3, r0              ; rr2 -> next entry's low word (4-byte stride)
         ; stop when the chain file offset reaches SIZE [C: docs/03 section 2]
         push @r14, r2
         push @r14, r3
@@ -519,6 +534,11 @@ ind_loop:
         pop r3, @r14
         pop r2, @r14
         jp UGE, ind_done        ; f >= SIZE unsigned (long jump)
+        cp r1, #0
+        jr NE, ind_read
+        call f_skip             ; hole: f += 0x200, nothing read
+        jr AL, ind_next
+ind_read:
         push @r14, r2           ; keep entry ptr across read_hd
         push @r14, r3
         call read_dev
@@ -550,18 +570,11 @@ icopy2:
         inc r13, #2
         dec r11, #1
         jr NE, icopy2
-        ; clear seg-15 scratch (inode 0x0F0000, indirect 0x0F0100,
-        ; entry block 0x0F0400, B/f cells 0x0F0600) [C: real entry RAM
-        ; is zero there; the mode/dev cells 0x0F0610/0x0F0612 and the
-        ; last-sector save 0x0F0800 are cleared in install_parms]
-        lda rr2, 0x0F0000
-        ld r10, #0x308
-izero2:
-        ld r0, #0
-        ld @r2, r0
-        inc r3, #2
-        dec r10, #1
-        jr NE, izero2
+        ; the seg-15 scratch (inode 0x0F0000, indirect 0x0F0100, entry
+        ; block 0x0F0400, cells 0x0F0600..0x0F0607) is still needed by
+        ; install_parms, which builds the block table and header-derived
+        ; param-block words from it and then clears it [C: real entry
+        ; RAM is zero there]
         ; zero the RAM-probe cells left at segment bases 9..0x17
         ; [C: real entry RAM]
         lda rr2, 0x090000
@@ -580,6 +593,8 @@ pcell:
 ; boots from fd when the fd boot block is valid, else hd].
 ; (issue takes lba lo from r1 and lba mid from r6: split r1 first)
 read_dev:
+        lda rr8, 0x0F0606
+        ld @r8, r1              ; cell: last lba read (pb+0x1162) [C]
         lda rr8, 0x0F0612
         ld r7, @r8              ; dev flag (word cell: 1=fd, 0=hd)
         ld r2, #0
@@ -594,6 +609,16 @@ read_dev:
         ld r4, #0x04
         ld r5, #0x08
         call issue
+        ret
+
+; --- f_skip: advance the chain file-offset cell 0x0F0602 by one block
+; without reading (a hole in the block list).  Clobbers r0, r6, rr8.
+f_skip:
+        lda rr8, 0x0F0602
+        ld r6, @r8
+        ld r0, #0x200
+        add r6, r0
+        ld @r8, r6
         ret
 
 ; --- get_u16le: u16 LE at @rr2 -> r1 (clobbers r0, r8b; rr2 -> +1)
@@ -612,8 +637,9 @@ get_u16le:
 ; the structurally computed destination.  Scratch cells (seg 15):
 ; 0x0F0600 = B (u16 LE at slot[0] sector offset 0x0A = the file offset
 ; where the seg-0x31 part of the kernel begins [C: decoded from the real
-; ROM's placement]), 0x0F0602 = f (file offset of this chain block, init
-; 0x5D0, +0x200 per block).  Placement rule [C: real-boot RAM map]:
+; ROM's placement]), 0x0F0602 = f (file offset of this chain block less
+; the 0x30-byte header: slot k has f = k*0x200 - 0x30; init 0x1D0 for
+; slot 1, +0x200 per block, holes included via f_skip).  Placement rule [C: real-boot RAM map]:
 ; f < B: dest = 0x80000+f (seg 0x30); f >= B: dest = 0x8E000+(f-B)
 ; (seg 0x31 base); f < B < f+0x200: the block is split at B.
 copy_block:
@@ -741,7 +767,7 @@ cb_words:
         ret
 
 ; --- mmu_kernel: program the full 64-segment MMU table observed at
-; real-ROM kernel entry [C] (mmu_tab at 0x700: per segment 4 bytes
+; real-ROM kernel entry [C] (mmu_tab: per segment 4 bytes
 ; base-hi, base-lo, limit, attr), then mode = MSEN|TRNS.
 mmu_kernel:
         lda rr4, mmu_tab
@@ -867,33 +893,108 @@ ip_kl:
         ldb @r2, r14b
         lda rr2, 0x117F2
         ldb @r2, r14b
-        ; param-block u32 table at seg-1 off 0x15C8 (138 entries), generated
-        ; by the real ROM's loops at 0x45f2/0x1f7e [C]: values 0x4D2, 0, 0,
-        ; 0x4D3..0x4D9, 0x4DB, 0x4D0, 0x4DC..0x559 (BE longs)
+        ; param-block u32 table at seg-1 off 0x15C8 (138 BE longs): the
+        ; kernel file's block map = the 10 direct inode slots (3-byte
+        ; PDP-11 addresses hi,lo,mid; holes kept as 0) followed by all 128
+        ; indirect entries (canonical longs, each word LE), generated by
+        ; the real ROM's loops at 0x45f2/0x1f7e [C: real-ROM entry RAM on
+        ; Vol1 Hi.Res (0x4D2,0,0,0x4D3..) and Low.Res (0x4D2..0x4DB,..)].
         lda rr2, 0x115C8
-        ld r7, #0x4D2
-        call ut_st
-        ld r7, #0
-        call ut_st
-        call ut_st
-        ld r7, #0x4D3
-        ld r10, #7
+        lda rr8, 0x0F000C       ; inode copy: slot 0 at byte 12
+        ld r10, #10
 ip_ut1:
-        call ut_st
-        inc r7, #1
+        ld r0, #0
+        ldb r8b, @r8            ; hi byte
+        ld r4, r0
+        inc r9, #1
+        ld r0, #0
+        ldb r8b, @r8            ; lo byte
+        ld r5, r0
+        inc r9, #1
+        ld r0, #0
+        ldb r8b, @r8            ; mid byte
+        sla r0, #8
+        or r5, r0               ; r5 = low word
+        inc r9, #1
+        ld r0, r4
+        ld r1, r5
+        ldl @r2, rr0
+        inc r3, #4
         dec r10, #1
         jr NE, ip_ut1
-        ld r7, #0x4DB
-        call ut_st
-        ld r7, #0x4D0
-        call ut_st
-        ld r7, #0x4DC
-        ld r10, #126
+        lda rr8, 0x0F0100       ; indirect list copy
+        ld r10, #128
 ip_ut2:
-        call ut_st
-        inc r7, #1
+        ld r0, #0
+        ldb r8b, @r8
+        ld r4, r0
+        inc r9, #1
+        ld r0, #0
+        ldb r8b, @r8
+        sla r0, #8
+        or r4, r0               ; r4 = high word
+        inc r9, #1
+        ld r0, #0
+        ldb r8b, @r8
+        ld r5, r0
+        inc r9, #1
+        ld r0, #0
+        ldb r8b, @r8
+        sla r0, #8
+        or r5, r0               ; r5 = low word
+        inc r9, #1
+        ld r0, r4
+        ld r1, r5
+        ldl @r2, rr0
+        inc r3, #4
         dec r10, #1
         jr NE, ip_ut2
+        ; header-derived words [C: real-ROM entry RAM, Vol1 Hi.Res vs
+        ; Low.Res, whose kernel headers differ only in u16le(entry+0x16)]:
+        ;   pb+0x1162 = last lba read
+        ;   pb+0x11B4 = R = SIZE - B = u16le(entry+0x16) + u16le(entry+0x1A)
+        ;   pb+0x1174 = 0xE000 + R
+        ;   pb+0x11BC = 0xE000 + R + u16le(entry+0x1E)
+        ; (0xE000 = low word of the seg-0x31 load base 0x8E000 used by
+        ; copy_block; its dependence on B is [TBD] - both disks have
+        ; B = 0xDE9E)
+        lda rr8, 0x0F0606
+        ld r4, @r8              ; last lba
+        ld r2, #0x0100
+        ld r3, #0x1162
+        ld @r2, r4
+        lda rr8, 0x0F0604
+        ld r4, @r8              ; SIZE
+        lda rr8, 0x0F0600
+        ld r5, @r8              ; B
+        sub r4, r5              ; r4 = R
+        ld r3, #0x11B4
+        ld @r2, r4
+        ld r5, #0xE000
+        add r4, r5              ; r4 = 0xE000 + R
+        ld r3, #0x1174
+        ld @r2, r4
+        lda rr8, 0x0F041E
+        ld r0, #0
+        ldb r8b, @r8
+        ld r5, r0
+        inc r9, #1
+        ld r0, #0
+        ldb r8b, @r8
+        sla r0, #8
+        or r5, r0               ; r5 = u16le(entry+0x1E)
+        add r4, r5
+        ld r3, #0x11BC
+        ld @r2, r4
+        ; clear the load scratch 0x0F0000..0x0F060F [C: real entry RAM]
+        lda rr2, 0x0F0000
+        ld r10, #0x308
+        ld r0, #0
+ip_zl:
+        ld @r2, r0
+        inc r3, #2
+        dec r10, #1
+        jr NE, ip_zl
         ; save the video mode first: r5 survives the clearing loops below
         ; (they use only r0/r2/r3/r10)
         lda rr2, 0x0F0610
@@ -2916,7 +3017,7 @@ msg_nofile:
         ascii "Insert bootable floppy - hit any key twice when ready."
         db 13, 10, 0
 
-        org 0x2800
+        org 0x2C00
 kern_name:
         ascii "coherent"
 banner1:
@@ -2934,7 +3035,7 @@ crtc_tab:
         db 6,0x19, 7,0x19, 8,0x02, 9,0x0D, 10,0x0B, 11,0x0C
         db 12,0, 13,0, 14,0, 15,0
 
-        org 0x2900
+        org 0x2D00
 mmu_tab:
         db 0x00,0x00,0xFF,0x80, 0x17,0xE4,0xFF,0xC0, 0x02,0x00,0xFF,0x00, 0x03,0x00,0xFF,0x00, 0x04,0x00,0xFF,0x00, 0x05,0x00,0xFF,0x00, 0x06,0x00,0xFF,0x00, 0x07,0x00,0xFF,0x00
         db 0x08,0x00,0xFF,0xC0, 0x09,0x00,0xFF,0xC0, 0x0A,0x00,0xFF,0xC0, 0x0B,0x00,0xFF,0xC0, 0x0C,0x00,0xFF,0xC0, 0x0D,0x00,0xFF,0xC0, 0x0E,0x00,0xFF,0xC0, 0x0F,0x00,0xFF,0xC0
@@ -2949,7 +3050,7 @@ mmu_tab:
 ; param_data: seg-1 parameter block template+patches as found at phys
 ; 0x17E400..0x17FC2B (its bytes 0x1240..0x143F are overwritten at runtime
 ; with the last chain sector; the vector table is computed, not embedded)
-        org 0x2A00
+        org 0x2E00
 param_data:
         db 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00
         db 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00

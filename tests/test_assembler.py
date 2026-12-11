@@ -146,6 +146,11 @@ def test_error_laws():
     expect_error('unknown mnemonic raises', 'frobnicate r0\n')
     expect_error('bad form raises', 'ld r0\n')
     expect_error('overflow raises', 'org 0x7FF0\ndw 0,0,0,0,0,0,0,0,0\n')
+    # an org that lands inside earlier output must not silently
+    # overwrite it (the ROM's fixed-address data blocks once clobbered
+    # the tail of the message strings this way)
+    expect_error('overlapping org raises',
+                 'org 0x100\ndw 1,2,3\norg 0x102\ndw 4\n')
 
 
 def run():

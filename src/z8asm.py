@@ -624,9 +624,20 @@ class Assembler:
 
     def image(self):
         img = bytearray(ROM_WINDOW)
+        owner = {}                       # byte address -> chunk start
         for addr, data in self.chunks:
+            if addr + len(data) > ROM_WINDOW:
+                raise AsmError('chunk at 0x%X overflows ROM window' % addr)
             for i, v in enumerate(data):
-                img[addr + i] = v
+                a = addr + i
+                if a in owner:
+                    # an org that lands inside earlier output would
+                    # silently overwrite it (visible error, never guess)
+                    raise AsmError('overlapping output at 0x%X: chunk at '
+                                   '0x%X overwrites chunk at 0x%X'
+                                   % (a, addr, owner[a]))
+                owner[a] = addr
+                img[a] = v
         return bytes(img)
 
     @staticmethod
