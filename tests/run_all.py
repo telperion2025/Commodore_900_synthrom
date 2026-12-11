@@ -22,6 +22,7 @@ import test_boot_s10  # noqa: E402
 import test_boot_s11  # noqa: E402
 import test_boot_s12  # noqa: E402
 import test_boot_s13  # noqa: E402
+import test_boot_s14  # noqa: E402
 
 
 def main():
@@ -39,6 +40,7 @@ def main():
     rc |= test_boot_s11.run()
     rc |= test_boot_s12.run()
     rc |= test_boot_s13.run()
+    rc |= test_boot_s14.run()
     return rc
 
 

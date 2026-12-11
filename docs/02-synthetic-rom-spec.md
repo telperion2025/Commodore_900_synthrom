@@ -178,6 +178,41 @@ RAM ERROR   BANK:CHIP= XX
    reaches '#'; with the EPROMs present, command log, SCC and entry
    RAM 0x80000..0x180000 byte-identical to the real ROM on both disks.
 
+14. **Video-console diagnostics + own hi-res font — DONE (S14)**: on the
+   video configs the banner, memory-test line and the five register-test /
+   automatic-boot lines are drawn on the console card, not the SCC
+   [C: real-ROM lores/hires screens at "Automatic boot in progress"].
+   Output goes through `cputs`/`cputc` (SCC `putchar` when no video
+   console is active, so the server transcript is unchanged); state lives
+   in seg-8 scratch cells 0x080620 row / 0x080622 col / 0x080624 active,
+   cleared by `vcon_done` before the disk boot.
+   - Lores [C: real-ROM VRAM + CRTC port trace]: CRTC table loaded before
+     any text; 2000 cells filled with (0x07, 0x20); text cells
+     (char, 0x20) from row 1 (the banner's leading CR LF); R14/R15 =
+     row*80+col written after every printable and LF, not after CR;
+     final cursor 0x280.  `vcon_done` rewrites R14/R15 after the later
+     `crtc_init` reload.  VRAM cells 0..3999 and the cursor are
+     byte-identical to the real ROM's.
+   - Hires [C: real-ROM screen]: bitmap cleared (0x19000 bytes); glyph
+     cells 16 px x 22 scanlines at 0x3E0000 + 0x1200 + row*0x1000 +
+     col*2 (rows 15..23 sit in segment 0x3F), 64x24; banner on row 0 (no
+     leading CR LF on hires), '_' cursor glyph after printables and LF.
+     Decoded text identical to the real ROM's.
+   - The glyphs are this ROM's own: Spleen 5x8 2.3.0 (Frederic Cambus,
+     BSD-2-Clause, `third_party/spleen/`), pixels doubled 2x2 and centred
+     (3 px / 3 rows margin), generated into boot.asm by
+     `tools/mkfont.py`.  Records use the layout the emulators' glyph
+     decoders read: 66 bytes per code at 0x5000 + code*66, word 4 =
+     (code<<8)|0x0010, words 9..30 = scanlines; the decoders find them
+     by those tags (the Commodore chargen sits at 0x45FE, which this
+     image uses for the param-block data).  No Commodore glyph data is
+     used.
+   - [TBD] not replicated: scrolling past the last row (the cursor wraps
+     to row 0; boot output is 8 lines), and video output after
+     `mmu_setup` (failure-path messages still go to the SCC on video
+     configs).
+   tests/test_boot_s14.py.
+
 ## 4. Build milestones (each gated, spec-before-code)
 
 | Stage | Content | Gate |
@@ -193,6 +228,7 @@ RAM ERROR   BANK:CHIP= XX
 | S11 | RAM-size independence (512/768/1024/1536K) | entry RAM + SCC + command log byte-identical to the real ROM at every size (tests/test_boot_s11.py) |
 | S12 | Sub-512K RAM rejection (RAM ERROR + manual-boot wait) | SCC transcript + zero disk commands byte-identical to the real ROM at 64/128/256/384K (tests/test_boot_s12.py) |
 | S13 | Lores multi-user boot from Vol1 Low.Res (hole-aware block walk, block map + header words in the param block) | command log, file placement, block map pinned against a model of the disk; getty on tty50/tty80 and serial root login; entry RAM + command log byte-identical to the real ROM on both Vol1 disks (tests/test_boot_s13.py) |
+| S14 | Video-console diagnostics (lores text cells + CRTC cursor, hires bitmap glyphs) with the ROM's own Spleen 5x8 font | lores VRAM cells + cursor byte-identical to the real ROM; hires decoded text identical; font block = generator output; scratch cells cleared (tests/test_boot_s14.py) |
 
 ## 5. Source layout
 
