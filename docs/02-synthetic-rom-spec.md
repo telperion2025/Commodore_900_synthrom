@@ -227,6 +227,42 @@ RAM ERROR   BANK:CHIP= XX
      configs).
    tests/test_boot_s14.py.
 
+15. **PETSCII-style character set — DONE (PETSCII)**: a character set in
+   the PETSCII style, drawn for this project as 8x8 text art in
+   `src/petscii/glyphs.txt` and generated into boot.asm by
+   `tools/mkpetscii.py`.  Only the character list and screen-code order
+   follow the Commodore reference manuals; no bitmap is copied from a
+   Commodore character ROM or a screen capture of one, and
+   `tools/check_chargen.py` (CI job `chargen`, pinned C64 chargen fetched
+   at run time, never committed) fails on any letter, digit or symbol
+   glyph equal to the C64's.  Purely geometric glyphs (lines, blocks,
+   quadrants, checkerboards) may coincide, since their shape is what
+   they are.
+   - Table at 0x2E00 (`petscii_tab`), always assembled: set 0
+     upper-case/graphics, set 1 lower/upper-case, 128 glyphs x 8 bytes
+     each, bit 7 = leftmost pixel; screen codes 0x80..0xFF are the
+     reverse of 0x00..0x7F and are not stored.  Then `petscii_flag`,
+     `ps_rowmap` (scanline s shows source row s*8//22) and `ps_dbl`
+     (byte -> pixels doubled to a word).  The plain 8-byte format keeps
+     the emulators' tag-searching glyph decoders away from it.
+   - `tools/assemble.py --petscii` builds the variant: `petscii_flag` = 1
+     and the hi-res console records (section 14 layout, 0x5000 +
+     code*66) drawn from the PETSCII glyphs instead of Spleen (ASCII on
+     the lower/upper-case set; backslash ^ _ ` { | } ~, which PETSCII
+     lacks, from the file's [ascii] section).  Each glyph fills the 16x22
+     cell: pixels doubled across, rows stretched, so graphics join up;
+     console records are also moved 1 px right, centring the text
+     glyphs (column 7 is blank in all of them).  check_rom_bytes.py scans
+     this variant's image too.
+   - `petscii_show` (called after `vcon_init`): in the variant on hires,
+     draws all 256 screen codes of each set as 16x16 grids on rows
+     8..23, set 0 at cols 8..23, set 1 at cols 40..55, below the boot
+     text (rows 0..7).  In the default build it returns at once without
+     touching the stack, so the default ROM's behaviour is unchanged
+     (S1..S14 gates).  Lores is unaffected: the card draws its own
+     characters.
+   tests/test_petscii.py.
+
 ## 4. Build milestones (each gated, spec-before-code)
 
 | Stage | Content | Gate |
@@ -243,6 +279,7 @@ RAM ERROR   BANK:CHIP= XX
 | S12 | Sub-512K RAM rejection (RAM ERROR + manual-boot wait) | SCC transcript + zero disk commands byte-identical to the real ROM at 64/128/256/384K (tests/test_boot_s12.py) |
 | S13 | Lores multi-user boot from Vol1 Low.Res (hole-aware block walk, block map + header words in the param block) | command log, file placement, block map pinned against a model of the disk; getty on tty50/tty80 and serial root login; entry RAM + command log byte-identical to the real ROM on both Vol1 disks (tests/test_boot_s13.py) |
 | S14 | Video-console diagnostics (lores text cells + CRTC cursor, hires bitmap glyphs) with the ROM's own Spleen 5x8 font | lores VRAM cells + cursor byte-identical to the real ROM; hires decoded text identical; font block = generator output; scratch cells cleared (tests/test_boot_s14.py) |
+| PETSCII | PETSCII-style character set (table always assembled; `--petscii` variant: console font + full-set showcase on hires) | table = generator output; variant hires screen = diagnostics + both sets cell-exact; variant lores = default; no letter/symbol glyph equal to the C64 chargen (tests/test_petscii.py, tools/check_chargen.py) |
 
 ## 5. Source layout
 

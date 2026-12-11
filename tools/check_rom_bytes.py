@@ -3,7 +3,8 @@
 
 The synthetic ROM must be clean-room.  This gate compares, against the
 real EPROM pair (fetched at run time, never committed):
-  - the assembled synthetic ROM image (src/rom/boot.asm);
+  - the assembled synthetic ROM image (src/rom/boot.asm), default and
+    PETSCII builds (tools/assemble.py --petscii);
   - every tracked file, both as raw bytes and as the byte sequence of its
     0xNN hex literals (how data is written in .asm and test sources);
   - with --history, every blob reachable from any ref (for checking a
@@ -102,7 +103,7 @@ def significant(chunk):
     return True
 
 
-def scan_image(idx, img, labels):
+def scan_image(idx, img, labels, name='<assembled image>'):
     allow = []
     for name, (size, _) in ALLOW.items():
         if name in labels:
@@ -113,7 +114,7 @@ def scan_image(idx, img, labels):
             continue
         if any(a <= i and i + n <= b for a, b in allow):
             continue
-        out.append(('<assembled image>', 'image', i, n, j))
+        out.append((name, 'image', i, n, j))
     return out
 
 
@@ -129,11 +130,16 @@ def scan_blob(idx, name, data):
     return out
 
 
-def assemble():
+def assemble(petscii=False):
     import z8asm
     a = z8asm.Assembler()
     with open(os.path.join(ROOT, 'src', 'rom', 'boot.asm')) as f:
-        img = a.assemble(f.read())
+        src = f.read()
+    if petscii:
+        sys.path.insert(0, HERE)
+        import mkpetscii
+        src = mkpetscii.petscii_source(src)
+    img = a.assemble(src)
     return img, dict(a.labels)
 
 
@@ -205,6 +211,8 @@ def main():
     if args.self_test and not self_test(idx, img, labels):
         rc = 1
     findings = scan_image(idx, img, labels)
+    pimg, plabels = assemble(petscii=True)
+    findings += scan_image(idx, pimg, plabels, '<assembled PETSCII image>')
     nfiles = 0
     for name, data in tracked():
         nfiles += 1
@@ -217,7 +225,7 @@ def main():
     for name, kind, off, n, roff in findings:
         print('ROM BYTES: %s (%s) offset 0x%X: %d bytes = EPROM image '
               'offset 0x%04X' % (name, kind, off, n, roff))
-    print('check_rom_bytes: image + %d tracked files%s scanned, '
+    print('check_rom_bytes: images + %d tracked files%s scanned, '
           '%d finding(s), %d byte(s)'
           % (nfiles, (' + %d history blobs' % nblobs) if args.history
              else '', len(findings), sum(f[3] for f in findings)))

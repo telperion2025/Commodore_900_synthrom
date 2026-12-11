@@ -47,6 +47,15 @@ and the verification gates.
   BSD-2-Clause; licence in `third_party/spleen/LICENSE`, recorded in the
   Python repo's `docs/08-source-licensing.md`). The ROM's hi-res console
   font is this public font, never the Commodore chargen.
+- `src/petscii/glyphs.txt` + `tools/mkpetscii.py` — a PETSCII-style
+  character set (both sets, 2 KB at 0x2E00), drawn for this project as
+  text art: only the character list comes from the Commodore manuals, no
+  bitmap is copied, and `tools/check_chargen.py` (CI job `chargen`) fails
+  if any letter, digit or symbol glyph equals the C64 chargen's.
+  `python3 tools/assemble.py src/rom/boot.asm -o rom.bin --petscii`
+  builds the variant whose hi-res console uses it and whose boot screen
+  shows both sets in full; the default build behaves exactly as before
+  (docs/02 section 3, item 15).
 - `tests/` — assembler unit tests (encode + execute-in-core) and the
   synthetic-ROM gate runner (existing emulator suites against the
   synthetic image).
