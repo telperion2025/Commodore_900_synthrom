@@ -143,8 +143,22 @@ disassembly]:
   loop at 0x4508..0x4514 does `add rd,#0x3B; ld @rd,rs` per entry;
   verified against all 256 entries];
 - seg-1 parameter block at phys 0x17E400..0x17FC2B (0x182C bytes): the
-  real ROM `ldir`s a template from its own ROM data (ROM 0x6800..,
-  5302/6144 bytes identical) and then patches fields.  Of the patches,
+  real ROM `ldir`s a template from its own ROM data (ROM 0x6800..) and
+  then patches fields.  **The synthetic ROM does not copy that template**
+  (it is Commodore EPROM data; until 2026-12-11 it was embedded here as
+  `param_data`, about 4 KB of it verbatim, and has been removed).
+  `install_parms` zero-fills the block and writes:
+  - pb+0..3 = segmented long 0x010017F0, a pointer to the boot-info
+    record at seg 1 off 0x17F0;
+  - boot-info bytes pb+0x17F0 = 0x02 and pb+0x17FE = 0x01 (meaning
+    [TBD]; same on server/hires/lores and at 512..1536K [C]);
+  - every derived field listed below.
+  Coherent 0.7.3 reads exactly 24 bytes of the block before writing
+  them, on server, hires and lores: pb+0..3, pb+0x1400..0x1401 and
+  pb+0x17F0..0x1801 [C: read-before-write trace from kernel entry to the
+  idle HALT and over 60M steps; gated in tests/test_boot_s5.py].  The
+  other ~5.9 KB of template is never read before the kernel overwrites
+  it, so zero is equivalent.  Of the patches,
   bytes 0x1240..0x143F are a **copy of the last chain sector (lba 1353)**
   — `copy_block` saves that sector to seg-15 scratch 0x0F0800 when it
   processes the final block, and `install_parms` copies it to seg-1
@@ -156,14 +170,14 @@ disassembly]:
   bytes (pointer table 0x112C..0x123F etc.) are link-time constants:
   the real ROM's straight-line builder (store sites at pcs 0x1124..0x20b6)
   loads them as register constants — the values appear nowhere as data
-  in ROM or on disk [C: byte-searched].  Embedding them in `param_data`
-  is therefore equivalent to the real ROM's own approach; no further
-  structure exists to derive.  (Block placement itself is RAM-size
+  in ROM or on disk [C: byte-searched].  The kernel does not read them
+  before overwriting them, so the synthetic ROM leaves them zero.  (Block placement itself is RAM-size
   dependent — the seg-1 base 0x17E4 sits just under the top of 1 MB —
   covered by the non-server-configs item below.)
 
 Verified [C: S5 gate, tests/test_boot_s5.py]: entry RAM phys
-0x80000..0x180000 is byte-identical to the real ROM's; the lockstep
+0x80000..0x180000 is identical to the real ROM's except for unread
+param-block template bytes, which are zero (tests/entry_ram.py); the lockstep
 read-stream diff from kernel entry shows zero divergent reads; the full
 PDMAC command log (128 entries) is identical; the SCC output from
 "Coherent (914K, 10752) Version 0.7.2" onward is byte-identical; both

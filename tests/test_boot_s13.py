@@ -38,6 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'src'))
 
 import z8asm  # noqa: E402
+import entry_ram  # noqa: E402
 from z8asm import Assembler  # noqa: E402
 
 z8asm._load_kit()  # puts the oracle repo on sys.path
@@ -208,8 +209,9 @@ def test_s13():
                   % (len(slog), len(rlog)))
             check('S13 %s: SCC at entry identical to real ROM' % tag,
                   stext == rtext, repr((stext[:40], rtext[:40])))
-            ndiff = sum(1 for a, b in zip(rram, sram) if a != b)
-            check('S13 %s: entry RAM byte-identical to real ROM' % tag,
+            ndiff, _ = entry_ram.compare(sram, rram)
+            check('S13 %s: entry RAM identical to real ROM (except unread'
+                  ' template bytes, left zero)' % tag,
                   ndiff == 0, '%d diff bytes' % ndiff)
         if tag != 'low':
             continue

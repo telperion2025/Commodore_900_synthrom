@@ -16,7 +16,8 @@ jobs:
       # disassemble round-trip tests (docs/01 section 6). tests/run_all.py
       # locates it at ../Commodore_900 relative to the workspace root.
       # Real-ROM comparison gates (docs/02 S1-S4) stay local-only: the
-      # official EPROMs are never committed, so CI never fetches them.
+      # official EPROMs are never committed.  Only the rom-bytes job below
+      # fetches the pinned dumps, to scan this repo for leaked bytes.
       - uses: actions/checkout@v4
         with:
           repository: telperion2025/Commodore_900
@@ -35,3 +36,36 @@ jobs:
           python3 tests/run_all.py 2>&1 | tee runlog.txt
           echo "---- suite summary ----"
           grep -E "pass, [0-9]+ fail" runlog.txt
+
+  rom-bytes:
+    # Clean-room gate: no Commodore boot-EPROM bytes in the synthetic ROM
+    # image or in any tracked file (tools/check_rom_bytes.py).  The pinned
+    # EPROM dumps are fetched at run time into a gitignored scratch dir,
+    # never committed or uploaded; the tool prints only offsets, lengths
+    # and counts.  A pin mismatch or any finding fails the job.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: telperion2025/Commodore_900
+          path: Commodore_900
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Fetch the pinned boot EPROMs (not committed)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/roms"
+          base=https://raw.githubusercontent.com/bsdphk/PyReveng3/master/examples/CBM900
+          for pin in "EPROM_C_900_boot-L_V_1.0.bin 3b012295da0f72be7b6eb4c2a28c80e4" \
+                     "EPROM_C_900_boot-H_V_1.0.bin 372820dbc2e5dca437599febae482807"; do
+            set -- $pin
+            curl -fsSL "$base/$1" -o "$RUNNER_TEMP/roms/$1"
+            echo "$2  $RUNNER_TEMP/roms/$1" | md5sum -c -
+          done
+      - name: Self-test, then scan the image and every tracked file
+        env:
+          Z8ASM_ORACLE: ${{ github.workspace }}/Commodore_900
+          C900_ROM_DIR: ${{ runner.temp }}/roms
+        run: python3 tools/check_rom_bytes.py --self-test

@@ -27,6 +27,9 @@ and the verification gates.
   PyReveng3 annotations as reference — see the Python repo's
   `docs/08-source-licensing.md`; PyReveng3 is BSD-2-Clause and must retain
   its notice if any of its code ever lands here).
+  CI enforces this: the `rom-bytes` job fetches the pinned dumps at run time
+  and `tools/check_rom_bytes.py` fails if any EPROM data shows up in the
+  assembled ROM or in a tracked file (it reports offsets only, never bytes).
 - House conventions: spec before code; `[C]`/`[S]`/`[TBD]` evidence marks;
   never guess hardware — unimplemented behaviour raises a visible error;
   Python stdlib only.

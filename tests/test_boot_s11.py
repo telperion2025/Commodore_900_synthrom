@@ -20,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'src'))
 
 import z8asm  # noqa: E402
+import entry_ram  # noqa: E402
 from z8asm import Assembler  # noqa: E402
 
 z8asm._load_kit()
@@ -82,8 +83,11 @@ def run():
             check('S11 %dK: entry pc identical' % kb, spc == rpc, hex(rpc))
             check('S11 %dK: SCC transcript identical' % kb, stext == rtext)
             check('S11 %dK: command log identical' % kb, slog == rlog)
-            check('S11 %dK: entry RAM byte-identical' % kb, sram == rram,
-                  '%d diff bytes' % sum(1 for a, b in zip(sram, rram) if a != b))
+            ndiff, _ = entry_ram.compare(sram, rram,
+                                         top=0x80000 + kb * 1024)
+            check('S11 %dK: entry RAM identical (except unread template'
+                  ' bytes, left zero)' % kb, ndiff == 0,
+                  '%d diff bytes' % ndiff)
     print('test_boot_s11: %d pass, %d fail' % (PASS[0], len(FAILURES)))
     for f in FAILURES:
         print('  - %s' % f)

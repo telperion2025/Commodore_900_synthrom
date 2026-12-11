@@ -28,6 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'src'))
 
 import z8asm  # noqa: E402
+import entry_ram  # noqa: E402
 from z8asm import Assembler  # noqa: E402
 
 kit = z8asm._load_kit()
@@ -114,11 +115,17 @@ def test_s5():
           hex(cpu.pc))
 
     syn_ram = ram_image(board)
+    pb = entry_ram.pb_phys() - 0x80000
+    check('S5: param block holds no ROM template (zero outside the'
+          ' written fields)',
+          sum(1 for b in syn_ram[pb:pb + entry_ram.PB_SIZE] if b) < 0x300,
+          '%d nonzero bytes'
+          % sum(1 for b in syn_ram[pb:pb + entry_ram.PB_SIZE] if b))
     if have_roms:
-        check('S5: entry RAM 0x80000..0x180000 byte-identical to real ROM',
-              syn_ram == real_ram,
-              '%d diff bytes' % sum(1 for a, b in zip(syn_ram, real_ram)
-                                    if a != b))
+        bad, zeroed = entry_ram.compare(syn_ram, real_ram)
+        check('S5: entry RAM 0x80000..0x180000 identical to real ROM'
+              ' (except unread template bytes, left zero)',
+              bad == 0, '%d diff bytes' % bad)
 
     hdc = [d for d in bus.devices.values()
            if isinstance(d, HardDiskController)][0]
@@ -126,7 +133,14 @@ def test_s5():
     check('S5: ROM-issued PDMAC command log at entry (126 entries)',
           len(log) == 126, 'got %d' % len(log))
 
-    check('S5: kernel reaches idle HALT', run_to_halt(cpu, board))
+    reads = entry_ram.kernel_read_first(cpu, board)
+    check('S5: kernel reaches idle HALT', cpu.halt)
+    check('S5: kernel reads only KERNEL_READ param-block bytes before'
+          ' writing them',
+          set(reads) == entry_ram.KERNEL_READ,
+          'extra %s missing %s'
+          % ([hex(o) for o in sorted(set(reads) - entry_ram.KERNEL_READ)],
+             [hex(o) for o in sorted(entry_ram.KERNEL_READ - set(reads))]))
     check('S5: halt park at logical 0x300fc2 (same as real ROM)',
           cpu.pc == HALT_PC, hex(cpu.pc))
     if have_roms:

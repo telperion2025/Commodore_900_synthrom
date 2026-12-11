@@ -29,6 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'src'))
 
 import z8asm  # noqa: E402
+import entry_ram  # noqa: E402
 from z8asm import Assembler  # noqa: E402
 
 z8asm._load_kit()  # puts the oracle repo on sys.path
@@ -98,7 +99,7 @@ def test_s8():
         check('S8 %s: pb+0x616 patch' % config, pb(sram, 0x616) == b616,
               hex(pb(sram, 0x616)))
         if b615 is None:
-            check('S8 %s: pb+0x615 keeps template' % config,
+            check('S8 %s: pb+0x615 not patched' % config,
                   pb(sram, 0x615) != 0x08, hex(pb(sram, 0x615)))
         else:
             check('S8 %s: pb+0x615 patch' % config,
@@ -106,6 +107,10 @@ def test_s8():
         check('S8 %s: console-mode word pb+0x17FF/0x1800' % config,
               pb(sram, 0x17FF) == b17ff and pb(sram, 0x1800) == b1800,
               '%02x %02x' % (pb(sram, 0x17FF), pb(sram, 0x1800)))
+        npb = sum(1 for b in sram[0x17E400 - 0x80000:0x17E400 - 0x80000
+                                  + entry_ram.PB_SIZE] if b)
+        check('S8 %s: param block holds no ROM template' % config,
+              npb < 0x300, '%d nonzero bytes' % npb)
         check('S8 %s: video flag byte at phys 0x17FC2F' % config,
               sram[0x17FC2F - 0x80000] == 0x01,
               hex(sram[0x17FC2F - 0x80000]))
@@ -118,8 +123,9 @@ def test_s8():
                   'synth %d vs real %d' % (len(slog), len(rlog)))
             check('S8 %s: SCC at entry identical to real ROM' % config,
                   stext == rtext, repr((stext[:40], rtext[:40])))
-            ndiff = sum(1 for a, b in zip(rram, sram) if a != b)
-            check('S8 %s: entry RAM byte-identical to real ROM' % config,
+            ndiff, _ = entry_ram.compare(sram, rram)
+            check('S8 %s: entry RAM identical to real ROM (except unread'
+                  ' template bytes, left zero)' % config,
                   ndiff == 0, '%d diff bytes' % ndiff)
 
 

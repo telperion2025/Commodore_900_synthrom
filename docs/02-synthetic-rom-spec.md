@@ -7,7 +7,20 @@ any other software runs in precisely the same way as with the official
 EPROMs. "Precisely the same" is defined operationally below (§6) as
 byte-identical observable behaviour in the emulator gates — **not**
 byte-identical ROM contents. No official ROM bytes are used or committed
-anywhere in this repo (see README policy).
+anywhere in this repo (see README policy); `tools/check_rom_bytes.py`
+gates that in CI against the pinned EPROM dumps, fetched at run time.
+
+**Entry-RAM comparisons.** Where a gate below says "entry RAM
+byte-identical", the seg-1 parameter block is the one exception: the real
+ROM fills it from a template in its own EPROM, which this ROM must not
+copy. The synthetic ROM zero-fills the block and writes only the fields
+Coherent reads plus the fields derived from disk, RAM size and config
+(docs/03 section 6). Gates compare every byte outside the block exactly,
+and inside it allow a byte to be zero where the real ROM has template
+data, but only at offsets the kernel never reads before writing
+(`tests/entry_ram.py`; the kernel's read set is itself gated in S5).
+Until 2026-12-11 the block was embedded verbatim (`param_data`), which
+put about 4 KB of EPROM data in the repo; that was removed.
 
 All hardware facts below are marked `[C]` (observed in the official ROM's
 code, per `Commodore_900/docs/07-memory-map.md`) or `[S]` (documented
@@ -93,8 +106,9 @@ Derived from `Commodore_900/docs/07` §2, §5, §6, §11–12 [C/S as marked the
    floppy: fd READ lba 2 validates the boot-block signature and the whole
    chain loads over fd (124 commands, all fd, no hd SetDriveParams);
    without a floppy it falls back to hd [C: real-ROM command logs].
-   Param-block patch bytes (server template \u2192 hires/lores), verified
-   byte-identical in entry RAM: pb+0x041E=00, 0x0614=3A/00, 0x0615=
+   Param-block patch bytes (real ROM: server template \u2192 hires/lores;
+   the synthetic ROM writes the ones that are nonzero over its zero-filled
+   block), verified in entry RAM: pb+0x041E=00, 0x0614=3A/00, 0x0615=
    template/08, 0x0616=80/00, 0x0617=00, 0x1135=1C, 0x1139=10, 0x115F=01,
    0x11A5=84, 0x11A7=31, 0x11CB=7B, 0x11CF=AE, 0x11D3=7C, 0x11D5=31,
    0x11E1=7C, 0x11EA=00, 0x11EC=01, 0x11ED=C0, 0x11EE=02, 0x11F5=00,
