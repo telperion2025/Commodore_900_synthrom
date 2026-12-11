@@ -2,10 +2,15 @@
 """assemble.py - CLI front-end for z8asm (docs/01 section 2).
 
 Usage:
-  python3 tools/assemble.py SRC.asm -o OUT.bin [--split PREFIX]
+  python3 tools/assemble.py SRC.asm -o OUT.bin [--split PREFIX] [--petscii]
 
 Emits one 0x8000-byte ROM image, or with --split the interleaved EPROM
 pair PREFIX-L.bin / PREFIX-H.bin (even bytes -> H, odd -> L).
+
+--petscii builds the PETSCII variant (tools/mkpetscii.py): the hi-res
+console draws text with the PETSCII-style glyphs instead of Spleen, and
+the boot screen shows both PETSCII-style sets in full.  The default build
+is unchanged by the option's existence.
 """
 
 import argparse
@@ -17,6 +22,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 import z8asm  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mkpetscii  # noqa: E402
+
 
 def main():
     ap = argparse.ArgumentParser(prog='assemble.py')
@@ -24,9 +32,14 @@ def main():
     ap.add_argument('-o', '--out', required=True)
     ap.add_argument('--split', metavar='PREFIX',
                     help='also write PREFIX-L.bin / PREFIX-H.bin EPROM pair')
+    ap.add_argument('--petscii', action='store_true',
+                    help='PETSCII build: PETSCII-style console font and '
+                         'the full-set showcase on the hi-res screen')
     args = ap.parse_args()
     with open(args.src) as f:
         source = f.read()
+    if args.petscii:
+        source = mkpetscii.petscii_source(source)
     a = z8asm.Assembler()
     try:
         img = a.assemble(source)

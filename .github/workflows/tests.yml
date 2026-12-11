@@ -69,3 +69,24 @@ jobs:
           Z8ASM_ORACLE: ${{ github.workspace }}/Commodore_900
           C900_ROM_DIR: ${{ runner.temp }}/roms
         run: python3 tools/check_rom_bytes.py --self-test
+
+  chargen:
+    # Clean-room gate for the PETSCII-style set (tools/check_chargen.py):
+    # no letter, digit or symbol glyph equal to the C64 character ROM's.
+    # The pinned C64 chargen (901225-01) is fetched at run time into a
+    # scratch dir, never committed; the tool prints only screen codes
+    # and counts.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Fetch the pinned C64 chargen (not committed)
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/VICE-Team/svn-mirror/main/vice/data/C64/chargen-901225-01.bin \
+            -o "$RUNNER_TEMP/chargen"
+          echo "12a4202f5331d45af846af6c58fba946  $RUNNER_TEMP/chargen" | md5sum -c -
+      - name: Compare the PETSCII-style set with the C64 chargen
+        run: python3 tools/check_chargen.py --chargen "$RUNNER_TEMP/chargen"
