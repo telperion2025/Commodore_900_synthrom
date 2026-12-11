@@ -151,6 +151,32 @@ RAM ERROR   BANK:CHIP= XX
    four failing sizes.  2MB hangs inside the real ROM itself (not
    replicated).
    [C: local real-ROM run; tests/test_boot_s9.py].
+13. **Lores multi-user boot (Vol1 Low.Res) — DONE (S13)**: the kernel
+   file's block map is walked structurally.  File block k sits at
+   chain offset f = k*0x200 - 0x30 (the 0x30-byte header is dropped):
+   direct slots 0..9, then indirect entry j = block 10+j.  Zero slots
+   and entries are holes: not read, but they still advance f (Vol1
+   Hi.Res has holes at slots 1-2, Low.Res none, so Low.Res slot 1
+   lands at 0x801D0 and its slot-3 entry stub at 0x80600).  Indirect
+   entries are canonical longs (high word first, each word LE; lba =
+   low word); reads stop when f >= SIZE (126 commands on Low.Res, 124
+   on Hi.Res).  The seg-1 param block carries the file's block map at
+   pb+0x15C8 (10 direct slots incl. holes, then all 128 indirect
+   entries, BE longs) and header-derived words pb+0x1162 = last lba
+   read, pb+0x11B4 = R = SIZE - B, pb+0x1174 = 0xE000 + R, pb+0x11BC
+   = 0xE000 + R + u16le(hdr+0x1E) [C: real-ROM entry RAM on both Vol1
+   disks; the 0xE000 term is the seg-0x31 load base, its dependence on
+   B is [TBD] since both disks have B = 0xDE9E].  Before S13 the ROM
+   reproduced only the Hi.Res layout, so on Low.Res it misplaced the
+   kernel by 0x400 bytes, read two blocks short and left the Hi.Res
+   block map in the param block: the kernel booted but never armed the
+   serial line (no getty on tty50, WR1=0).  tests/test_boot_s13.py —
+   synth-only pins derived from the disk image by a model of the walk
+   (command log, file placement, block map, header words) on both
+   disks, plus the lores multi-user session: getty on the SCC with
+   WR1=0x13/WR9=0x09, tty80 getty on video, 'root' on the serial line
+   reaches '#'; with the EPROMs present, command log, SCC and entry
+   RAM 0x80000..0x180000 byte-identical to the real ROM on both disks.
 
 ## 4. Build milestones (each gated, spec-before-code)
 
@@ -166,6 +192,7 @@ RAM ERROR   BANK:CHIP= XX
 | S10 | Floppy fallback + failure variants (fd_nodir, fd_badsig, both-empty) | command log + SCC transcript byte-identical to the real ROM on every variant (tests/test_boot_s10.py) |
 | S11 | RAM-size independence (512/768/1024/1536K) | entry RAM + SCC + command log byte-identical to the real ROM at every size (tests/test_boot_s11.py) |
 | S12 | Sub-512K RAM rejection (RAM ERROR + manual-boot wait) | SCC transcript + zero disk commands byte-identical to the real ROM at 64/128/256/384K (tests/test_boot_s12.py) |
+| S13 | Lores multi-user boot from Vol1 Low.Res (hole-aware block walk, block map + header words in the param block) | command log, file placement, block map pinned against a model of the disk; getty on tty50/tty80 and serial root login; entry RAM + command log byte-identical to the real ROM on both Vol1 disks (tests/test_boot_s13.py) |
 
 ## 5. Source layout
 
