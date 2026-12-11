@@ -39,6 +39,11 @@ and the verification gates.
 - `src/rom/` — the boot ROM assembly source.
 - `tools/assemble.py` — CLI: source → 32 KB image, or interleaved lo/hi
   EPROM pair.
+- `tools/mkfont.py` — generates the hi-res glyph table in `boot.asm` from
+  `third_party/spleen/spleen-5x8.bdf` (Spleen 5x8 by Frederic Cambus,
+  BSD-2-Clause; licence in `third_party/spleen/LICENSE`, recorded in the
+  Python repo's `docs/08-source-licensing.md`). The ROM's hi-res console
+  font is this public font, never the Commodore chargen.
 - `tests/` — assembler unit tests (encode + execute-in-core) and the
   synthetic-ROM gate runner (existing emulator suites against the
   synthetic image).
