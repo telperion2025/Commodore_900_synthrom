@@ -181,7 +181,7 @@ nofile_fail:
         call do_hd_params
         ld r1, #2
         call do_hd_read
-        ld r1, #25
+        call root_lba           ; root dir lba from inode 2 (lba 25 on stock disks)
         call do_hd_read
         call delay15m
         lda rr4, msg_nofile
@@ -197,7 +197,8 @@ nofile_fail:
 ; kernel is NOT in the fd root dir, fall back to hd immediately (no
 ; delay, no message) [C: fd_nodir image + valid hd].  Otherwise hd
 ; 0x0C (SetDriveParams), hd READ lba 2 (boot block -> 0x080400,
-; signature 00 80 00 00), then load_kernel: hd READ lba 25 (root dir)
+; signature 00 80 00 00), then load_kernel: hd READ root dir (the lba
+; in root inode 2's slot 0, see root_lba; 25 on the stock disks)
 ; -> find "coherent" -> inode sector
 ; lba 2+(ino-1)/8 -> 11 block slots (u16 LE, 3-byte stride from byte
 ; 13) -> indirect block (slot 10) read first, then nonzero direct
@@ -242,7 +243,7 @@ disk_boot:
         lda rr2, 0x0F0612       ; boot from fd
         ld r1, #1
         ld @r2, r1
-        ld r1, #25              ; fd READ lba 25 (root dir)
+        call root_lba           ; fd READ root dir (lba 25 on stock disks)
         call read_dev
         call find_coherent
         cp r10, #0
@@ -272,7 +273,7 @@ hd_boot:
         lda rr2, 0x0F0612       ; boot from hd
         ld r1, #0
         ld @r2, r1
-        ld r1, #25              ; hd READ lba 25 (root dir)
+        call root_lba           ; hd READ root dir (lba 25 on stock disks)
         call read_dev
         call find_coherent
         cp r10, #0
@@ -335,6 +336,24 @@ ztop2:
 ; stack around read_hd); r0-r9 are scratch.  Scratch in seg 15 (never
 ; touched by chain copies): 0x0F0000 = inode copy, 0x0F0100 = indirect
 ; list.
+; --- root_lba: r1 = first block of the root directory, read from root
+; inode 2 in the boot-block sector (lba 2, at 0x080400): inode 2 sits at
+; offset 64 and its slot 0 is the u16 LE at byte 13, i.e. 0x08044D.  The
+; stock install floppies and hd images have their root dir at lba 25, but
+; a disk made by Coherent's own build/mkfs has a larger inode list
+; (isize 187 on the 80 MB disk, root dir at lba 187), and the real ROM
+; boots those.  Clobbers r0, r8, r9.
+root_lba:
+        lda rr8, 0x08044D
+        ld r0, #0
+        ldb r8b, @r8            ; slot 0 lo byte
+        ld r1, r0
+        inc r9, #1
+        ld r0, #0
+        ldb r8b, @r8            ; slot 0 hi byte
+        sla r0, #8
+        or r1, r0
+        ret
 ; --- find_coherent: search the dir sector at 0x080400 for "coherent";
 ; returns r10 = inode number, 0 if absent.  Clobbers r0-r3, r6-r11.
 find_coherent:

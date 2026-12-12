@@ -263,6 +263,20 @@ RAM ERROR   BANK:CHIP= XX
      characters.
    tests/test_petscii.py.
 
+16. **Root directory through inode 2 — DONE (S15)**: the ROM takes the
+   root directory's block from root inode 2's first slot (u16 LE at
+   byte 13 of inode 2, i.e. offset 0x4D of the lba-2 sector already in
+   the 0x080400 buffer), on the fd path, the hd path and the
+   file-not-found retry.  The stock install disks keep it at lba 25, so
+   their command logs are unchanged; a disk made by Coherent's own
+   build/mkfs has a bigger inode list (the 80 MB disk of
+   Commodore_900_V3 bigdisk: isize 187, root dir at lba 187), and the
+   real ROM boots it.  Before S15 the ROM read a fixed lba 25, so every
+   hard disk installed by `build` failed with "file not found"
+   [C: Commodore_900_V3 bigdisk/wumpdisk runs on the synthetic ROM].
+   tests/test_boot_s15.py moves Vol1's root dir to lba 2313 and boots it
+   over hd and fd: command log + SCC identical to the real ROM's.
+
 ## 4. Build milestones (each gated, spec-before-code)
 
 | Stage | Content | Gate |
@@ -279,6 +293,7 @@ RAM ERROR   BANK:CHIP= XX
 | S12 | Sub-512K RAM rejection (RAM ERROR + manual-boot wait) | SCC transcript + zero disk commands byte-identical to the real ROM at 64/128/256/384K (tests/test_boot_s12.py) |
 | S13 | Lores multi-user boot from Vol1 Low.Res (hole-aware block walk, block map + header words in the param block) | command log, file placement, block map pinned against a model of the disk; getty on tty50/tty80 and serial root login; entry RAM + command log byte-identical to the real ROM on both Vol1 disks (tests/test_boot_s13.py) |
 | S14 | Video-console diagnostics (lores text cells + CRTC cursor, hires bitmap glyphs) with the ROM's own Spleen 5x8 font | lores VRAM cells + cursor byte-identical to the real ROM; hires decoded text identical; font block = generator output; scratch cells cleared (tests/test_boot_s14.py) |
+| S15 | Root directory from inode 2 (disks made by Coherent's build/mkfs) | Vol1 with the root dir moved to lba 2313 boots over hd and fd; command log + SCC transcript byte-identical to the real ROM (tests/test_boot_s15.py) |
 | PETSCII | PETSCII-style character set (table always assembled; `--petscii` variant: console font + full-set showcase on hires) | table = generator output; variant hires screen = diagnostics + both sets cell-exact; variant lores = default; no letter/symbol glyph equal to the C64 chargen (tests/test_petscii.py, tools/check_chargen.py) |
 
 ## 5. Source layout
