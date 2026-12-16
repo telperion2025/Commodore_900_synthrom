@@ -59,3 +59,9 @@ and the verification gates.
 - `tests/` — assembler unit tests (encode + execute-in-core) and the
   synthetic-ROM gate runner (existing emulator suites against the
   synthetic image).
+
+## Licence
+
+Copyright (c) 2026 Andrew Christison. Copyright (c) 2026 Dead Silicon.
+Released under the MIT licence (`LICENSE`). The Spleen font is
+BSD-2-Clause; see `THIRD_PARTY_NOTICES.md` for it and other credits.
