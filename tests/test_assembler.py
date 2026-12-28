@@ -17,10 +17,14 @@ from z8asm import Assembler, AsmError  # noqa: E402
 
 kit = z8asm._load_kit()
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -29,6 +33,7 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
+# Assemble a few lines and return the result as a list of words.
 def asm_words(source):
     a = Assembler()
     img = a.assemble(source)
@@ -76,6 +81,8 @@ def test_encode_vectors():
 
 # ------------------------------------------------------ execute-in-core
 
+# Run a small program on the emulator's CPU. This finds errors that the
+# comparison with asm() cannot find, such as swapped operands.
 def test_execute_in_core():
     src = ('ld r0, #0x1234\n'
            'ld r1, #0xBEEF\n'
@@ -84,7 +91,7 @@ def test_execute_in_core():
            'ld @r2, r0\n'
            'ld r3, @r2\n'
            'jr AL, done\n'
-           'ld r4, #0xDEAD\n'
+           'ld r4, #0xDEAD\n'  # must be jumped over
            'done:\n'
            'jr AL, done\n')
     words, _ = asm_words(src)
@@ -101,6 +108,8 @@ def test_execute_in_core():
 
 # ---------------------------------------------------------- image smoke
 
+# Build the smallest possible ROM, check its bytes, and let the CPU start
+# from it.
 def test_image_smoke():
     src = ('org 0\n'
            'dw 0xE81B, 0xC000\n'          # PSA: reserved, FCW
@@ -136,6 +145,8 @@ def test_image_smoke():
 
 # ------------------------------------------------------------ error laws
 
+# Wrong input must raise AsmError. Silence would mean wrong bytes in the
+# ROM.
 def test_error_laws():
     def expect_error(label, src):
         try:
@@ -153,6 +164,8 @@ def test_error_laws():
                  'org 0x100\ndw 1,2,3\norg 0x102\ndw 4\n')
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     test_encode_vectors()
     test_execute_in_core()

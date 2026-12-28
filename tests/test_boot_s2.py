@@ -19,10 +19,14 @@ from z8asm import Assembler  # noqa: E402
 kit = z8asm._load_kit()
 from c900.machine import make_machine  # noqa: E402  (oracle repo on path)
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -31,6 +35,8 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
+# Run up to the disk boot, then look at the registers of the video chip and
+# of the memory management unit.
 def test_s2():
     src = os.path.join(HERE, '..', 'src', 'rom', 'boot.asm')
     with open(src) as f:
@@ -69,6 +75,8 @@ def test_s2():
           repr(mmu.desc[8]))
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     test_s2()
     print('test_boot_s2: %d pass, %d fail' % (PASS[0], len(FAILURES)))

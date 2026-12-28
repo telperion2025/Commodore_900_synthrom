@@ -3,7 +3,7 @@
 ; keyboard enable, CRTC (HD6845) init, and the Coherent disk boot with
 ; the boot-block load-table walk (docs/03).
 ;
-; Console ports [C: docs/07 section 5]: status 0x0101 (bit 1 = TX ready),
+; Console ports [C: docs/07 section 5]: status 0x0101 (bit 2 = TX ready),
 ; data 0x0111; SCC WRn select via WR0 at 0x0101 then value at 0x0101.
 ; MMU: Special I/O port = (cmd << 8) | 0xFC [C: docs/07 section 4];
 ; descriptor fields via cmd 08 (base BAH/BAL), 09 (limit), 0A (attr),
@@ -13,9 +13,63 @@
 
         org 0
         dw 0xE81B, 0xC000       ; PSA: reserved word, FCW segmented+system [C]
+        ; How the program is arranged
+        ;
+        ;   0x0000  PSA header: the CPU reads its first flags and address here
+        ;   0x0020  the program, from reset to the diagnostics
+        ;   0x2C00  names, banner and the table for the 6845 screen chip
+        ;   0x2D00  table for the memory management unit (64 segments)
+        ;   0x2E00  PETSCII character set and its helper tables
+        ;           the PETSCII display routine follows the tables
+        ;   0x5840  hi-res font, one 66-byte record for each character
+        ;
+        ; The order of events is: find the console, count the memory, print
+        ; the banner and the memory size, write the device registers as the
+        ; original ROM does, switch on address translation, load the kernel
+        ; from disk, fill in the parameter block, and jump to the kernel.
+        ; The ROM is not used again after that jump.
+        ;
+        ; Marks in the comments: [C] means the fact was confirmed by
+        ; watching the original ROM or Coherent run, [S] means it comes
+        ; from source code or a manual, and [TBD] means it is still open.
+        ;
+        ; Registers. A name such as r3 is a 16-bit register and rr2 is the
+        ; pair r2:r3, which holds a segmented address: r2 has the segment
+        ; number in its high byte and r3 the offset. Adding 2 to r3
+        ; therefore moves rr2 to the next word, without a carry into the
+        ; segment. Byte registers have unusual numbers in this assembler:
+        ; r0b..r7b are the HIGH bytes of r0..r7, and r8b..r15b are the LOW
+        ; bytes of r0..r7. "ldb r14b, @r8" thus loads the low byte of r6.
+        ; r14:r15 is the stack pointer.
+        ;
+        ; No routine saves its registers unless its header says so. The
+        ; header lists what a routine takes, returns and destroys.
+        ;
+        ; Work cells. They lie in RAM that the kernel expects to be zero or
+        ; that the kernel itself is loaded over, so each one is cleared or
+        ; overwritten before the jump.
+        ;
+        ;   0x080000  command block for the disk controller (hd; +0x10 for fd)
+        ;   0x080100  digits of the number that putdec prints
+        ;   0x080400  the 512-byte buffer that every disk read goes to
+        ;   0x080614  video mode (copy): 0 none, 1 hi-res, 2 lo-res
+        ;   0x080620  video console row, 0x080622 column, 0x080624 in use
+        ;   0x0F0000  inode of the kernel file (64 bytes)
+        ;   0x0F0100  its list of indirect blocks (512 bytes)
+        ;   0x0F0400  first block of the kernel file (512 bytes)
+        ;   0x0F0600  B, the offset at which the kernel's second part starts
+        ;   0x0F0602  f, the file offset of the block now being loaded
+        ;   0x0F0604  SIZE, the number of bytes to load
+        ;   0x0F0606  the last disk block that was read
+        ;   0x0F0610  video mode, 0x0F0612 boot device (0 hd, 1 fd)
+        ;   0x0F0614  number of 64K memory segments found
+        ;   0x0F0800  copy of the last block of the kernel file
         dw 0x0000, reset        ; reset PC longword: segment 0, offset reset
 
         org 0x20
+; The CPU starts here after a reset. No RAM has been tested yet, so the
+; stack goes into segment 8, the first segment of RAM, which every machine
+; has. It moves once the memory has been counted.
 reset:
         lda rr14, 0x080000      ; provisional stack in seg 8 (always RAM)
         ld r15, #0xFFF0
@@ -24,7 +78,7 @@ reset:
         call ram_size           ; r8 = populated 64K segments from seg 8 up
         ; clear the provisional seg-8 stack residue [C: real entry RAM is
         ; zero at the top of seg 8]
-        lda rr2, 0x08FFC0
+        lda rr2, 0x08FFC0  ; 64 bytes: the calls made so far
         ld r0, #0
         ld r10, #32
 stk_clr:
@@ -63,7 +117,7 @@ rs_banner:
         lda rr4, msg_mem
         call cputs
         ld r1, #8
-        cp r8, r1
+        cp r8, r1  ; r8 = number of 64K segments, from ram_size
         jp LT, ram_error        ; fewer than 8 segments (<512K): the real
                                 ; ROM's memory test fails the first bank
         ld r1, r8               ; mult rr0,r2: dividend = (r0<<16)|r1
@@ -74,17 +128,23 @@ rs_banner:
         call putdec
         lda rr4, msg_kok
         call cputs
+; The message has been printed. The device registers and the MMU come next,
+; because the kernel expects the state the original ROM leaves.
 vp_after:
         call diagnostics
         call mmu_setup
         call kbd_enable
         call crtc_init
         call vcon_done          ; lores: cursor back after the CRTC reload
-        call disk_boot
+        call disk_boot  ; never returns
+; Nothing more to do: loop here for ever. All failure paths end here after
+; their message.
 park:
         jr AL, park
 
 ; --- do_hd_read: r1 = lba -> one hd READ into 0x080400
+; r0 = opcode 0x08 (read), r2 = one block, r5:r4:r3 = the memory address
+; 0x080400 in three bytes, r7 = 0 for the hard disk.
 do_hd_read:
         ld r0, #0x08
         ld r6, #0
@@ -96,6 +156,8 @@ do_hd_read:
         call issue
         ret
 ; --- do_hd_params: hd SetDriveParams, lba 0, dma 0x080400
+; The same call with opcode 0x0C and block 0. The controller needs the
+; parameters of the drive before the first read.
 do_hd_params:
         ld r0, #0x0C
         ld r1, #0
@@ -141,6 +203,8 @@ puthex2:
         ld r0, r10
         call puthex1
         ret
+; 0..9 become '0'..'9'. For 10..15 another 7 is added, because 'A' comes 7
+; places after the character that follows '9'.
 puthex1:                        ; r0 = 0..15 -> one hex digit via putchar
         ld r6, r0
         add r6, #0x30
@@ -153,6 +217,8 @@ ph1:    sla r6, #8              ; putchar takes the char in r6b (hi of r6)
         ret
 
 ; --- delay15m: ~15.0M-step delay (3-instruction loop)
+; The long wait gives a person the time to insert a disk. The original ROM
+; waits the same time, so a log of both looks alike.
 delay15m:
         ld r0, #0x004C
         ld r1, #0x4B80           ; rr0 = 5,000,000
@@ -163,6 +229,8 @@ d15_loop:
         testl rr0
         jr NE, d15_loop
         ret
+; The hard disk has no valid boot block. Try the read once more, then print
+; "bad file type" and stop.
 sig_fail:
         call delay15m
         call do_hd_params
@@ -224,20 +292,24 @@ disk_boot:
         ld r5, #0x08
         ld r7, #1
         call issue
+        ; A bootable disk starts block 2 with the four bytes 00 80 00 00.
+        ; Any other value means that there is no disk or that it cannot be
+        ; booted. Block 2 is also the first block of inodes, so these four
+        ; bytes are the start of inode 1.
         lda rr8, 0x080400       ; validate boot-block signature
-        ldb r14b, @r8
+        ldb r14b, @r8  ; byte 0 must be 00
         testb r14b
         jp NE, hd_boot
         inc r9, #1
-        ldb r14b, @r8
+        ldb r14b, @r8  ; byte 1 must be 80 (r6 high byte is 0)
         cp r6, #0x80
         jp NE, hd_boot
         inc r9, #1
-        ldb r14b, @r8
+        ldb r14b, @r8  ; byte 2 must be 00
         testb r14b
         jp NE, hd_boot
         inc r9, #1
-        ldb r14b, @r8
+        ldb r14b, @r8  ; byte 3 must be 00
         testb r14b
         jp NE, hd_boot
         lda rr2, 0x0F0612       ; boot from fd
@@ -250,6 +322,8 @@ disk_boot:
         jp E, hd_boot           ; fd sig ok but no kernel: silent hd fallback
         call load_kernel
         jp AL, boot_cont
+; No bootable floppy: use the hard disk. The same four bytes are checked
+; here, but now a wrong value ends in the failure path.
 hd_boot:
         call do_hd_params       ; hd SetDriveParams, dma 0x080400
         ld r1, #2
@@ -279,6 +353,9 @@ hd_boot:
         cp r10, #0
         jp E, nofile_fail       ; kernel missing from hd root: S7 failure path
         call load_kernel
+; The kernel is in memory. What remains is the state that Coherent expects
+; from the ROM: the MMU table, the parameter block, clean RAM and the
+; register values.
 boot_cont:
         call mmu_kernel         ; full MMU table as at real-ROM kernel entry [C]
         call install_parms      ; vector table @0xC0000 + seg-1 param block [C]
@@ -301,6 +378,7 @@ ztop2:
         inc r3, #2
         dec r10, #1
         jr NE, ztop2
+        ; FCW 0xC058: segmented mode, system mode, interrupts off.
         ld r3, #0xC058
         ldctl fcw, r3           ; FCW at real-ROM kernel entry [C]
         ld r0, #0x0030          ; register state at real-ROM kernel entry [C]
@@ -356,16 +434,22 @@ root_lba:
         ret
 ; --- find_coherent: search the dir sector at 0x080400 for "coherent";
 ; returns r10 = inode number, 0 if absent.  Clobbers r0-r3, r6-r11.
+; The buffer holds one block of the root directory: 32 entries of 16 bytes.
+; Each entry is the inode number (low byte first) and a name of up to 14
+; characters, filled with zeros. Only the 8 letters of "coherent" are
+; compared, so a longer name that starts with them would match too.
 find_coherent:
         lda rr2, 0x080400       ; dir entry base
         ld r11, #32             ; entries per dir sector
-fc_loop:
+fc_loop:  ; rr2 = entry, r11 = entries left
         ld r8, r2
         ld r9, r3
         ld r0, #2
         add r9, r0              ; rr8 = entry name (entry+2)
         lda rr6, kern_name
         ld r10, #8
+; Compare one character. Both registers are cleared first, because the byte
+; loads change only their low halves.
 fc_cmp:
         ld r0, #0
         ld r1, #0
@@ -400,6 +484,8 @@ fc_found:
 ; --- load_kernel: in: r10 = inode number (from find_coherent); reads the
 ; inode sector, then walks the block slots / indirect list as described
 ; in the header comment above.
+; An inode is 64 bytes, so a block holds 8 of them. Inode 1 is the first
+; one in block 2, which gives block 2 + (number - 1) / 8.
 load_kernel:
         dec r10, #1
         ld r1, r10
@@ -415,7 +501,7 @@ load_kernel:
         add r9, r0              ; rr8 = inode in the 0x080400 buffer
         lda rr2, 0x0F0000       ; copy the 64-byte inode to seg-15 scratch
         ld r10, #32
-icopy:
+icopy:  ; copy one word at a time
         ld r0, @r8
         ld @r2, r0
         inc r9, #2
@@ -430,7 +516,7 @@ icopy:
         lda rr2, 0x0F0100       ; keep the indirect list in seg-15 scratch
         lda rr8, 0x080400       ; (the 0x080400 buffer is reused by reads)
         ld r10, #256
-ind_save:
+ind_save:  ; copy one word at a time
         ld r0, @r8
         ld @r2, r0
         inc r9, #2
@@ -438,6 +524,9 @@ ind_save:
         dec r10, #1
         jr NE, ind_save
         ; indirect block is read but not copied [C: real-boot RAM map]
+        ; Read the blocks the inode lists directly. r11 counts the 10 slots
+        ; down. It is 10 for slot 0, which is the kernel's first block and
+        ; needs special treatment.
         lda rr2, 0x0F0000
         ld r0, #13
         add r3, r0              ; rr2 = &slot[0]
@@ -461,7 +550,7 @@ dslot_loop:
         lda rr2, 0x0F0400       ; 0x7FFD0 after the chain (later CB
         lda rr8, 0x080400       ; writes hit 0x80000)
         ld r10, #256
-ientry_save:
+ientry_save:  ; copy one word at a time
         ld r0, @r8
         ld @r2, r0
         inc r9, #2
@@ -547,6 +636,7 @@ dslot_next:
         ; Vol1 disks, treated like direct-slot holes].
         lda rr2, 0x0F0102       ; indirect list = seg-15 scratch copy
         ld r10, #128            ; entry count
+; One entry of the indirect list for each turn.
 ind_loop:
         call get_u16le          ; r1 = entry lba, rr2 -> entry+3
         ld r0, #3
@@ -583,7 +673,7 @@ ind_done:
         ; (entry stub lands at 0x80000) [C: real-boot RAM map]
         lda rr2, 0x080000
         ld r10, #0x300
-izero:
+izero:  ; 0x300 words = 0x600 bytes
         ld r0, #0
         ld @r2, r0
         inc r3, #2
@@ -592,7 +682,7 @@ izero:
         lda rr2, 0x0F0430       ; entry block bytes 0x30.. -> 0x80000
         lda rr12, 0x080000      ; (phys below 0x80000 is not populated RAM)
         ld r11, #0xE8           ; 0x1D0 bytes = 232 words
-icopy2:
+icopy2:  ; the kernel's first bytes go to 0x80000
         ld r0, @r2
         ld @r12, r0
         inc r3, #2
@@ -608,7 +698,7 @@ icopy2:
         ; [C: real entry RAM]
         lda rr2, 0x090000
         ld r10, #15
-pcell:
+pcell:  ; one word at offset 0 of a segment
         ld r0, #0
         ld @r2, r0
         ld r0, #0x100
@@ -621,6 +711,9 @@ pcell:
 ; (fd/hd flag r7) comes from cell 0x0F0612, set by disk_boot [C: real-ROM
 ; boots from fd when the fd boot block is valid, else hd].
 ; (issue takes lba lo from r1 and lba mid from r6: split r1 first)
+; The device chosen in disk_boot stays the same for all blocks of the
+; kernel. The block number is split into two bytes, because the command
+; block stores it that way.
 read_dev:
         lda rr8, 0x0F0606
         ld @r8, r1              ; cell: last lba read (pb+0x1162) [C]
@@ -671,6 +764,10 @@ get_u16le:
 ; slot 1, +0x200 per block, holes included via f_skip).  Placement rule [C: real-boot RAM map]:
 ; f < B: dest = 0x80000+f (seg 0x30); f >= B: dest = 0x8E000+(f-B)
 ; (seg 0x31 base); f < B < f+0x200: the block is split at B.
+; Coherent keeps the kernel in two parts, one for each segment. B is the
+; length of the first part in the file. A block belongs to the first part,
+; to the second part, or to both, and the three cases differ only in where
+; the bytes go.
 copy_block:
         push @r14, r11
         push @r14, r2           ; copy_block clobbers rr2; callers keep the
@@ -724,6 +821,8 @@ cb_split:
         pop r2, @r14
         pop r11, @r14
         ret
+; The whole block goes to one place, rr12. The last block of the file is
+; shorter, so its length is worked out here.
 cb_full:
         lda rr8, 0x080400
         ld r11, #256
@@ -759,6 +858,9 @@ cb_norm:
         jr NE, cb_fwd           ; the 0x080400 buffer: copy backward (clean)
         lda rr8, 0x0805FE
         lda rr12, 0x0807CE
+; The first block is copied from the end to the start, because the source
+; and the destination overlap: the destination begins inside the buffer.
+; Copying forward would overwrite bytes not yet copied.
 cb_b:
         ld r0, @r8
         ld @r12, r0
@@ -798,6 +900,10 @@ cb_words:
 ; --- mmu_kernel: program the full 64-segment MMU table observed at
 ; real-ROM kernel entry [C] (mmu_tab: per segment 4 bytes
 ; base-hi, base-lo, limit, attr), then mode = MSEN|TRNS.
+; The original ROM leaves 64 descriptors, one for each segment. The table
+; mmu_tab gives them for a machine with 1 MB. Only segments 1 and 0x3F
+; depend on the memory size: both point at the parameter block, which lies
+; 0x1C00 bytes below the end of RAM.
 mmu_kernel:
         lda rr4, mmu_tab
         ld r2, #0
@@ -812,6 +918,8 @@ mmu_kernel:
         sla r12, #8             ; r12 = top >> 8 (base units)
         ld r13, #0x1C
         sub r12, r13            ; r12 = base (e.g. 0x17E4 at 1 MB)
+; One turn sets one segment: choose it (SAR), start at its first field
+; (DSC), then write the base in two bytes, the limit and the attributes.
 mk_loop:
         ld r3, r2
         soutb 0x01FC, r11b       ; SAR = seg
@@ -823,6 +931,8 @@ mk_loop:
         ld r3, #0x3F
         cp r2, r3
         jr NE, mk_notseg1
+; Segments 1 and 0x3F: use the base worked out above and skip the two base
+; bytes of the table.
 mk_seg1:
         ld r10, r2              ; save seg counter across the div
         ld r7, r12
@@ -836,13 +946,15 @@ mk_seg1:
         soutb 0x08FC, r11b
         inc r5, #2              ; consumed two table bytes
         jr AL, mk_limit
-mk_notseg1:
+mk_notseg1:  ; every other segment: base from the table
         ldb r6b, @r4
         inc r5, #1
         soutb 0x08FC, r6b        ; base high
         ldb r6b, @r4
         inc r5, #1
         soutb 0x08FC, r6b        ; base low
+; The limit is the size of the segment in 256-byte steps, less one. The
+; attribute bits set the protection.
 mk_limit:
         ldb r6b, @r4
         inc r5, #1
@@ -879,7 +991,7 @@ install_parms:
         lda rr2, 0x0C0000       ; seg 0x0C off 0 = phys 0xC0000
         ld r1, #0x577A
         ld r10, #256
-ip_vt:
+ip_vt:  ; entry i = 0x577A + 0x3B * i
         ld @r2, r1
         add r1, #0x3B
         inc r3, #2
@@ -913,7 +1025,7 @@ ip_pm:
         lda rr8, 0x0F0800       ; last chain sector, saved by copy_block
         lda rr2, 0x11240        ; logical seg 1 off 0x1240
         ld r10, #256
-ip_kl:
+ip_kl:  ; copy one word at a time
         ld r0, @r8
         ld @r2, r0
         inc r9, #2
@@ -950,6 +1062,8 @@ ip_kl:
         ; indirect entries (canonical longs, each word LE), generated by
         ; the real ROM's loops at 0x45f2/0x1f7e [C: real-ROM entry RAM on
         ; Vol1 Hi.Res (0x4D2,0,0,0x4D3..) and Low.Res (0x4D2..0x4DB,..)].
+        ; First the 10 direct slots. An address in an inode has three
+        ; bytes, in the order high, low, middle.
         lda rr2, 0x115C8
         lda rr8, 0x0F000C       ; inode copy: slot 0 at byte 12
         ld r10, #10
@@ -975,6 +1089,8 @@ ip_ut1:
         jr NE, ip_ut1
         lda rr8, 0x0F0100       ; indirect list copy
         ld r10, #128
+; Then the 128 entries of the indirect list. An address there has four
+; bytes: the high word first, and the low byte first in each word.
 ip_ut2:
         ld r0, #0
         ldb r8b, @r8
@@ -1040,7 +1156,7 @@ ip_ut2:
         ; clear the load scratch 0x0F0000..0x0F060F [C: real entry RAM]
         lda rr2, 0x0F0000
         ld r10, #0x308
-        ld r0, #0
+        ld r0, #0  ; 0x308 words = 0x610 bytes
 ip_zl:
         ld @r2, r0
         inc r3, #2
@@ -1071,6 +1187,11 @@ ip_zs:
         ; diff vs server], applied only when a video card was detected
         test r5                 ; r5 = video mode saved before the clear
         jp E, ip_done
+        ; From here to ip_done: single bytes that the original ROM leaves
+        ; different when the console is a video card. r1 is the offset in
+        ; the block and r14b (the low byte of r6) the value. The meaning of
+        ; most of them is not known; the values come from comparing memory
+        ; images.
         ld r1, #0x041E
         ldb r14b, #0x00
         call pst8
@@ -1205,6 +1326,9 @@ ut_st:
 ; --- issue: one PDMAC command.  in: r0=opcode, r1=lba lo, r6=lba mid,
 ; r2=bcnt, r3=dma lo, r4=dma mid, r5=dma hi, r7=fd flag (0=hd, 1=fd).
 ; Byte-register aliases: r8b..r15b = low bytes of r0..r7.
+; The command block has 13 bytes. The controller is told to read it by a
+; write to port 0x0500, and it changes the last byte when it is done.
+; Waiting for that byte is enough, because this ROM uses no interrupts.
 issue:
         lda rr8, 0x080000       ; CB base: physical 0x080000 = seg 8 off 0
         test r7
@@ -1238,6 +1362,9 @@ iss_base:
         ldb @r8, r15b           ; [0x0C] armed
         ld r7, #1
         out 0x0500, r7          ; doorbell pulse
+; The controller changes the 0xFF when the transfer is over. The value it
+; leaves is not examined, so a read error is not noticed here: the buffer
+; then holds old data, and a check on the data has to fail.
 iss_poll:
         ldb r14b, @r8           ; completion byte at cb+0x0C
         cp r6, #0xFF
@@ -1246,6 +1373,8 @@ iss_poll:
 
 ; --- SCC console init: WR4=0x44 (x16, 1 stop, no parity), WR3=0xC1
 ;     (8 bits, Rx en), WR5=0xEA (8 bits, Tx en), WR1=0 (polled)
+; Each write register is set in two steps, its number and its value. The
+; diagnostics write the full set again later.
 scc_init:
         ld r2, #4
         ld r3, #0x44
@@ -1277,7 +1406,7 @@ puts_done:
         ret
 
 ; --- putchar: char in r6b (high byte of r6); poll byte in r7b
-putchar:
+putchar:  ; bit 2 (value 0x04) of the status: transmitter empty
         inb r7b, #0x0101
         bitb r7b, #2
         jr E, putchar
@@ -1289,6 +1418,10 @@ putchar:
 ; reads return the written values) [C: real-ROM probe at 0x0CD6..].
 ; Cell 0x0F0610 = 0: none (SCC console), 1: hires (VRAM 0x3E0000),
 ; 2: lores (VRAM 0x370000).
+; A card is present if its memory keeps what was written. Without a card
+; nothing answers on the bus, and the value read is not the one written.
+; Both 0xFF and 0x00 are tried, since an empty bus could give either of
+; them. Hi-res is tried first.
 video_probe:
         ld r1, #0
         lda rr2, 0x3E0000
@@ -1304,7 +1437,7 @@ video_probe:
         jr NE, vp_lo
         ld r1, #1
         jr AL, vp_done
-vp_lo:
+vp_lo:  ; no hi-res card: try lo-res
         lda rr2, 0x370000
         ldb r14b, #0xFF
         ldb @r2, r14b
@@ -1359,6 +1492,8 @@ cputs_done:
         ret
 
 ; --- cputc: char in r6b -> video console when active, else SCC putchar
+; The flag at 0x080624 decides where a character goes. It is read into
+; registers that are saved first, so that callers may keep their values.
 cputc:
         push @r14, r2
         push @r14, r3
@@ -1388,14 +1523,14 @@ vcon_init:
         ld r3, #0               ; seg 0x3E (64K) + seg 0x3F 0x0000..0x8FFF
         ld r0, #0
         ld r10, #0x8000
-vi_h1:
+vi_h1:  ; segment 0x3E: 0x8000 words
         ld @r2, r0
         inc r3, #2
         dec r10, #1
         jr NE, vi_h1
         ld r2, #0x3F00          ; r3 wrapped back to 0
         ld r10, #0x4800
-vi_h2:
+vi_h2:  ; segment 0x3F: 0x4800 words
         ld @r2, r0
         inc r3, #2
         dec r10, #1
@@ -1406,11 +1541,13 @@ vi_lo:
         lda rr2, 0x370000       ; ROM programs the CRTC before any text]
         ld r0, #0x0720          ; blank cell: char 0x07, attr 0x20 [C]
         ld r10, #2000
-vi_l1:
+vi_l1:  ; 80 x 25 = 2000 cells
         ld @r2, r0
         inc r3, #2
         dec r10, #1
         jr NE, vi_l1
+; Start at row 0, column 0, and mark the console as in use. Then draw the
+; cursor: vcursor takes row, column and mode in r8, r9 and r10.
 vi_home:
         ld r0, #0
         lda rr2, 0x080620
@@ -1496,6 +1633,9 @@ vputc:
         jr E, vpc_cr
         cpb r6b, #10
         jr E, vpc_lf
+        ; A printable character: draw it, then step to the next column. At
+        ; the end of the row the text goes on at the start of the next row.
+        ; r0 is the number of columns, 80 on lo-res and 64 on hi-res.
         call vdraw
         inc r9, #1
         ld r0, #80
@@ -1523,7 +1663,7 @@ vpc_nl:
         cp r10, #2
         jr E, vpc_h
         ld r0, #24
-vpc_h:
+vpc_h:  ; r0 = number of rows, 25 or 24
         cp r8, r0
         jr LT, vpc_st
         ld r8, #0               ; no scrolling: wrap to the top row [TBD]
@@ -1548,6 +1688,9 @@ vpc_out:
         ret
 
 ; --- verase: hires only, blank the cursor glyph at (r8, r9)
+; On hi-res the cursor is an ordinary '_' in the picture and must be wiped
+; with a space before it moves. The lo-res card draws its cursor itself, so
+; nothing has to be done there.
 verase:
         cp r10, #1
         jr NE, ve_done
@@ -1565,6 +1708,8 @@ vcursor:
         ld r6, #0x5F00
         call vdraw
         ret
+; row * 80 is computed as row * 64 + row * 16. The 6845 chip takes the cell
+; number in two registers: 14 holds the high byte and 15 the low byte.
 vc_lo:
         ld r0, r8
         ld r3, r0
@@ -1584,6 +1729,9 @@ vc_lo:
 
 ; --- vdraw: draw char r6b at (r8 row, r9 col); r10 = mode.
 ;     Clobbers r0..r5, r11.
+; The caller has the character in the high byte of r6. On lo-res one word
+; of video memory holds the character and its attribute. On hi-res the 22
+; lines of the character have to be copied from the font.
 vdraw:
         cp r10, #2
         jr NE, vd_hi
@@ -1615,6 +1763,8 @@ vd_h2:
         add r3, #0xFFF1         ; row - 15
         sla r3, #12
         add r3, #0x0200         ; 0x1200 + 15*0x1000 - 0x10000
+; r5 = 66 * code, as 64 * code + 2 * code: the record of the character in
+; the font. Word 9 of the record is the first line of the picture.
 vd_h3:
         ld r0, r9
         sla r0, #1
@@ -1629,7 +1779,7 @@ vd_h3:
         add r5, #0x5012         ; + font_base 0x5000 + word 9 (scanline 0)
         ld r4, #0               ; font in ROM segment 0
         ld r11, #22
-vd_hl:
+vd_hl:  ; one line; the next is 0x80 bytes further on
         ld r0, @r4
         ld @r2, r0
         inc r5, #2
@@ -1647,6 +1797,9 @@ ram_size:
         lda rr6, 0x00010000     ; one 64K segment
         ld r8, #0               ; populated count
         ld r5, #0               ; probed count
+; Write a pattern and read it back, then the opposite pattern. Two patterns
+; are needed because an address without memory might return one of them by
+; chance. Only the first word of each segment is tested.
 rprobe:
         ld r7, #0x5555
         ld @r2, r7
@@ -1678,6 +1831,8 @@ rdone:
 putdec:
         lda rr8, 0x080100       ; digbuf: segment 8 offset 0x100 (DRAM [C])
         ld r10, #0
+; Divide by 10 again and again. The remainder is the next digit, and it
+; comes out with the last digit first.
 pdloop:
         ld r1, r0
         ld r0, #0
@@ -1695,7 +1850,7 @@ pdloop:
         ld r5, #0x0100
         add r5, r10             ; + digit count
         dec r5, #1              ; -> last digit
-prloop:
+prloop:  ; now print the digits in reverse order
         ldb r6b, @r4
         call cputc
         cp r5, #0x0100          ; last digit sits at the buffer base
@@ -1710,6 +1865,10 @@ prdone:
 ;     limit 0xFF (1 MB DRAM; seg 7 needed for the 0x7FFD0 entry block);
 ;     then mode = MSEN|TRNS
 ;     [C: docs/07 sections 2+4, docs/06 section 5]
+; A first, simple table for the time while the ROM still runs. Nearly every
+; segment is mapped to itself, so the ROM can use the same addresses with
+; translation on. mmu_kernel replaces the table shortly before the jump to
+; the kernel.
 mmu_setup:
         ld r3, #0
         soutb 0x01FC, r11b         ; SAR = 0
@@ -1732,6 +1891,8 @@ mmu_setup:
         ld r3, #0
         soutb 0x0AFC, r11b         ; attr = 0
         ld r2, #2
+; Segments 2 to 23. The low byte of r2 (r10b) serves both as the number of
+; the segment and as the high byte of its base.
 mloop:
         soutb 0x01FC, r10b         ; SAR = seg
         ld r3, #0
@@ -1762,6 +1923,8 @@ crtc_init:
         out 0x0418, r3
         lda rr4, crtc_tab
         ld r10, #16
+; The table holds pairs: register number and value. The loop sends the 16
+; pairs to the 6845.
 cloop:
         ldb r14b, @r4
         out 0x0410, r6
@@ -1779,141 +1942,160 @@ cloop:
 ; I/O write sequence [C: real-ROM I/O write trace, pinned EPROMs];
 ; MMU SIO writes (0xF8/0xFC family) excluded - mmu_kernel sets the
 ; final MMU state; SCC data-port (0x111) text is printed separately.
+; What the sequence does, as seen from the registers it writes:
+;
+; - set up the SCC (serial chip), then reset and set up CIO1;
+; - test the CIO1 registers;
+; - set up CIO1 and the SCC again, then test the CIO2 registers;
+; - set up both again, then test the SCC registers;
+; - set up both a last time.
+;
+; A register test writes a value with a single bit set, moves the bit
+; through the register, and ends with zero. The writes are those of the
+; original ROM. Nothing is read back here, because the aim is only to leave
+; the chips in the same state. The messages at the end therefore always say
+; OK.
+;
+; A CIO register has the port 2 * number + 1, for CIO2 with 0x80 added. An
+; SCC register has the port 0x0101 + 2 * number for channel B and 0x0121 +
+; 2 * number for channel A. The comments name the register that each write
+; goes to.
 diagnostics:
         ld r6, #0xc0
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x4c
-        out 0x0109, r6
+        out 0x0109, r6  ; SCC channel B WR4
         ld r6, #0x14
-        out 0x0105, r6
+        out 0x0105, r6  ; SCC channel B WR2
         ld r6, #0xc0
-        out 0x0107, r6
+        out 0x0107, r6  ; SCC channel B WR3
         ld r6, #0xe2
-        out 0x010b, r6
+        out 0x010b, r6  ; SCC channel B WR5
         ld r6, #0x00
-        out 0x010d, r6
+        out 0x010d, r6  ; SCC channel B WR6
         ld r6, #0x00
-        out 0x010f, r6
+        out 0x010f, r6  ; SCC channel B WR7
         ld r6, #0x00
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x00
-        out 0x0115, r6
+        out 0x0115, r6  ; SCC channel B WR10
         ld r6, #0x56
-        out 0x0117, r6
+        out 0x0117, r6  ; SCC channel B WR11
         ld r6, #0x11
-        out 0x0119, r6
+        out 0x0119, r6  ; SCC channel B WR12
         ld r6, #0x00
-        out 0x011b, r6
+        out 0x011b, r6  ; SCC channel B WR13
         ld r6, #0x02
-        out 0x011d, r6
+        out 0x011d, r6  ; SCC channel B WR14
         ld r6, #0x03
-        out 0x011d, r6
+        out 0x011d, r6  ; SCC channel B WR14
         ld r6, #0xc1
-        out 0x0107, r6
+        out 0x0107, r6  ; SCC channel B WR3
         ld r6, #0xea
-        out 0x010b, r6
+        out 0x010b, r6  ; SCC channel B WR5
         ld r6, #0x00
-        out 0x011f, r6
+        out 0x011f, r6  ; SCC channel B WR15
         ld r6, #0x10
-        out 0x0101, r6
+        out 0x0101, r6  ; SCC channel B WR0
         ld r6, #0x10
-        out 0x0101, r6
+        out 0x0101, r6  ; SCC channel B WR0
         ld r6, #0x01
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x00
-        out 0x0103, r6
+        out 0x0103, r6  ; SCC channel B WR1
         ld r6, #0x01
-        out 0x0001, r6
+        out 0x0001, r6  ; CIO1 master interrupt control
         ld r6, #0x00
-        out 0x0001, r6
+        out 0x0001, r6  ; CIO1 master interrupt control
         ld r6, #0x00
-        out 0x0051, r6
+        out 0x0051, r6  ; CIO1 port B mode
         ld r6, #0x00
-        out 0x0057, r6
+        out 0x0057, r6  ; CIO1 port B data direction
         ld r6, #0x00
-        out 0x001d, r6
+        out 0x001d, r6  ; CIO1 port B data
         ld r6, #0x80
-        out 0x0003, r6
+        out 0x0003, r6  ; CIO1 master configuration control
         ld r6, #0x1a
-        out 0x0041, r6
+        out 0x0041, r6  ; CIO1 port A mode
         ld r6, #0x00
-        out 0x0043, r6
+        out 0x0043, r6  ; CIO1 port A handshake
         ld r6, #0x00
-        out 0x0045, r6
+        out 0x0045, r6  ; CIO1 port A data path polarity
         ld r6, #0xff
-        out 0x0047, r6
+        out 0x0047, r6  ; CIO1 port A data direction
         ld r6, #0x00
-        out 0x0049, r6
+        out 0x0049, r6  ; CIO1 port A special I/O control
         ld r6, #0x80
-        out 0x004b, r6
+        out 0x004b, r6  ; CIO1 port A pattern polarity
         ld r6, #0x00
-        out 0x004d, r6
+        out 0x004d, r6  ; CIO1 port A pattern transition
         ld r6, #0x80
-        out 0x004f, r6
+        out 0x004f, r6  ; CIO1 port A pattern mask
         ld r6, #0x08
-        out 0x0005, r6
+        out 0x0005, r6  ; CIO1 port A interrupt vector
         ld r6, #0xe0
-        out 0x0011, r6
+        out 0x0011, r6  ; CIO1 port A command and status
         ld r6, #0x00
-        out 0x000b, r6
+        out 0x000b, r6  ; CIO1 port C data path polarity
         ld r6, #0x07
-        out 0x000d, r6
+        out 0x000d, r6  ; CIO1 port C data direction
         ld r6, #0x00
-        out 0x000f, r6
+        out 0x000f, r6  ; CIO1 port C special I/O control
         ld r6, #0x70
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x94
-        out 0x0003, r6
+        out 0x0003, r6  ; CIO1 master configuration control
         ld r6, #0x02
-        out 0x0205, r6
+        out 0x0205, r6  ; keyboard enable
         ld r6, #0x00
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x08
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x90
-        out 0x001d, r6
+        out 0x001d, r6  ; CIO1 port B data
         ld r6, #0xc0
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x4c
-        out 0x0109, r6
+        out 0x0109, r6  ; SCC channel B WR4
         ld r6, #0x14
-        out 0x0105, r6
+        out 0x0105, r6  ; SCC channel B WR2
         ld r6, #0xc0
-        out 0x0107, r6
+        out 0x0107, r6  ; SCC channel B WR3
         ld r6, #0xe2
-        out 0x010b, r6
+        out 0x010b, r6  ; SCC channel B WR5
         ld r6, #0x00
-        out 0x010d, r6
+        out 0x010d, r6  ; SCC channel B WR6
         ld r6, #0x00
-        out 0x010f, r6
+        out 0x010f, r6  ; SCC channel B WR7
         ld r6, #0x00
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x00
-        out 0x0115, r6
+        out 0x0115, r6  ; SCC channel B WR10
         ld r6, #0x56
-        out 0x0117, r6
+        out 0x0117, r6  ; SCC channel B WR11
         ld r6, #0x11
-        out 0x0119, r6
+        out 0x0119, r6  ; SCC channel B WR12
         ld r6, #0x00
-        out 0x011b, r6
+        out 0x011b, r6  ; SCC channel B WR13
         ld r6, #0x02
-        out 0x011d, r6
+        out 0x011d, r6  ; SCC channel B WR14
         ld r6, #0x03
-        out 0x011d, r6
+        out 0x011d, r6  ; SCC channel B WR14
         ld r6, #0xc1
-        out 0x0107, r6
+        out 0x0107, r6  ; SCC channel B WR3
         ld r6, #0xea
-        out 0x010b, r6
+        out 0x010b, r6  ; SCC channel B WR5
         ld r6, #0x00
-        out 0x011f, r6
+        out 0x011f, r6  ; SCC channel B WR15
         ld r6, #0x10
-        out 0x0101, r6
+        out 0x0101, r6  ; SCC channel B WR0
         ld r6, #0x10
-        out 0x0101, r6
+        out 0x0101, r6  ; SCC channel B WR0
         ld r6, #0x01
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x00
-        out 0x0103, r6
+        out 0x0103, r6  ; SCC channel B WR1
+        ; CIO1 port A mode (port 0041): one bit at a time, then zero.
         ld r6, #0x01
         out 0x0041, r6
         ld r6, #0x02
@@ -1932,6 +2114,7 @@ diagnostics:
         out 0x0041, r6
         ld r6, #0x00
         out 0x0041, r6
+        ; CIO1 port A handshake (port 0043): one bit at a time, then zero.
         ld r6, #0x01
         out 0x0043, r6
         ld r6, #0x02
@@ -1950,6 +2133,8 @@ diagnostics:
         out 0x0043, r6
         ld r6, #0x00
         out 0x0043, r6
+        ; CIO1 port A data path polarity (port 0045): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x0045, r6
         ld r6, #0x02
@@ -1968,6 +2153,8 @@ diagnostics:
         out 0x0045, r6
         ld r6, #0x00
         out 0x0045, r6
+        ; CIO1 port C data path polarity (port 000B): the bits 01, 02, 04,
+        ; 08 one at a time, then zero.
         ld r6, #0x01
         out 0x000b, r6
         ld r6, #0x02
@@ -1978,6 +2165,8 @@ diagnostics:
         out 0x000b, r6
         ld r6, #0x00
         out 0x000b, r6
+        ; CIO1 port A data direction (port 0047): one bit at a time, then
+        ; zero.
         ld r6, #0x01
         out 0x0047, r6
         ld r6, #0x02
@@ -1996,6 +2185,8 @@ diagnostics:
         out 0x0047, r6
         ld r6, #0x00
         out 0x0047, r6
+        ; CIO1 port C data direction (port 000D): the bits 01, 02, 04, 08
+        ; one at a time, then zero.
         ld r6, #0x01
         out 0x000d, r6
         ld r6, #0x02
@@ -2006,6 +2197,8 @@ diagnostics:
         out 0x000d, r6
         ld r6, #0x00
         out 0x000d, r6
+        ; CIO1 port A special I/O control (port 0049): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x0049, r6
         ld r6, #0x02
@@ -2024,6 +2217,8 @@ diagnostics:
         out 0x0049, r6
         ld r6, #0x00
         out 0x0049, r6
+        ; CIO1 port C special I/O control (port 000F): the bits 01, 02, 04,
+        ; 08 one at a time, then zero.
         ld r6, #0x01
         out 0x000f, r6
         ld r6, #0x02
@@ -2034,6 +2229,7 @@ diagnostics:
         out 0x000f, r6
         ld r6, #0x00
         out 0x000f, r6
+        ; CIO1 port A data (port 001B): one bit at a time, then zero.
         ld r6, #0x01
         out 0x001b, r6
         ld r6, #0x02
@@ -2052,6 +2248,8 @@ diagnostics:
         out 0x001b, r6
         ld r6, #0x00
         out 0x001b, r6
+        ; CIO1 port A pattern polarity (port 004B): one bit at a time, then
+        ; zero.
         ld r6, #0x01
         out 0x004b, r6
         ld r6, #0x02
@@ -2070,6 +2268,9 @@ diagnostics:
         out 0x004b, r6
         ld r6, #0x00
         out 0x004b, r6
+        ; CIO1 port A pattern transition (port 004D): the bits 01, 02, 04,
+        ; 08, 10, 20, 40, 80, 01, 02, 04, 08, 10, 20, 40, 80 one at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x004d, r6
         ld r6, #0x02
@@ -2106,6 +2307,8 @@ diagnostics:
         out 0x004d, r6
         ld r6, #0x00
         out 0x004d, r6
+        ; CIO1 port A pattern mask (port 004F): one bit at a time, then
+        ; zero.
         ld r6, #0x01
         out 0x004f, r6
         ld r6, #0x02
@@ -2125,17 +2328,18 @@ diagnostics:
         ld r6, #0x00
         out 0x004f, r6
         ld r6, #0x04
-        out 0x0015, r6
+        out 0x0015, r6  ; CIO1 timer 1 command and status
         ld r6, #0x00
-        out 0x0015, r6
+        out 0x0015, r6  ; CIO1 timer 1 command and status
         ld r6, #0x04
-        out 0x0017, r6
+        out 0x0017, r6  ; CIO1 timer 2 command and status
         ld r6, #0x00
-        out 0x0017, r6
+        out 0x0017, r6  ; CIO1 timer 2 command and status
         ld r6, #0x04
-        out 0x0019, r6
+        out 0x0019, r6  ; CIO1 timer 3 command and status
         ld r6, #0x00
-        out 0x0019, r6
+        out 0x0019, r6  ; CIO1 timer 3 command and status
+        ; CIO1 timer 1 mode (port 0039): one bit at a time, then zero.
         ld r6, #0x01
         out 0x0039, r6
         ld r6, #0x02
@@ -2154,6 +2358,7 @@ diagnostics:
         out 0x0039, r6
         ld r6, #0x00
         out 0x0039, r6
+        ; CIO1 timer 2 mode (port 003B): one bit at a time, then zero.
         ld r6, #0x01
         out 0x003b, r6
         ld r6, #0x02
@@ -2172,6 +2377,7 @@ diagnostics:
         out 0x003b, r6
         ld r6, #0x00
         out 0x003b, r6
+        ; CIO1 timer 3 mode (port 003D): one bit at a time, then zero.
         ld r6, #0x01
         out 0x003d, r6
         ld r6, #0x02
@@ -2190,6 +2396,8 @@ diagnostics:
         out 0x003d, r6
         ld r6, #0x00
         out 0x003d, r6
+        ; CIO1 timer 1 time constant, high (port 002D): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x002d, r6
         ld r6, #0x02
@@ -2208,6 +2416,8 @@ diagnostics:
         out 0x002d, r6
         ld r6, #0x00
         out 0x002d, r6
+        ; CIO1 timer 1 time constant, low (port 002F): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x002f, r6
         ld r6, #0x02
@@ -2226,6 +2436,8 @@ diagnostics:
         out 0x002f, r6
         ld r6, #0x00
         out 0x002f, r6
+        ; CIO1 timer 2 time constant, high (port 0031): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x0031, r6
         ld r6, #0x02
@@ -2244,6 +2456,8 @@ diagnostics:
         out 0x0031, r6
         ld r6, #0x00
         out 0x0031, r6
+        ; CIO1 timer 2 time constant, low (port 0033): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x0033, r6
         ld r6, #0x02
@@ -2262,6 +2476,8 @@ diagnostics:
         out 0x0033, r6
         ld r6, #0x00
         out 0x0033, r6
+        ; CIO1 timer 3 time constant, high (port 0035): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x0035, r6
         ld r6, #0x02
@@ -2280,6 +2496,8 @@ diagnostics:
         out 0x0035, r6
         ld r6, #0x00
         out 0x0035, r6
+        ; CIO1 timer 3 time constant, low (port 0037): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x0037, r6
         ld r6, #0x02
@@ -2298,6 +2516,8 @@ diagnostics:
         out 0x0037, r6
         ld r6, #0x00
         out 0x0037, r6
+        ; CIO1 port A interrupt vector (port 0005): the bits 10, 20, 40, 80
+        ; one at a time, then zero.
         ld r6, #0x10
         out 0x0005, r6
         ld r6, #0x20
@@ -2308,6 +2528,8 @@ diagnostics:
         out 0x0005, r6
         ld r6, #0x00
         out 0x0005, r6
+        ; CIO1 port B interrupt vector (port 0007): the bits 10, 20, 40, 80
+        ; one at a time, then zero.
         ld r6, #0x10
         out 0x0007, r6
         ld r6, #0x20
@@ -2318,6 +2540,8 @@ diagnostics:
         out 0x0007, r6
         ld r6, #0x00
         out 0x0007, r6
+        ; CIO1 counter/timer interrupt vector (port 0009): the bits 10, 20,
+        ; 40, 80 one at a time, then zero.
         ld r6, #0x10
         out 0x0009, r6
         ld r6, #0x20
@@ -2328,90 +2552,94 @@ diagnostics:
         out 0x0009, r6
         ld r6, #0x00
         out 0x0009, r6
+        ; CIO1 is tested. Load its working values again, and the SCC's.
+        ; Port B data counts the parts that are done: 0x90, 0x91 and so on.
         ld r6, #0x1a
-        out 0x0041, r6
+        out 0x0041, r6  ; CIO1 port A mode
         ld r6, #0x00
-        out 0x0043, r6
+        out 0x0043, r6  ; CIO1 port A handshake
         ld r6, #0x00
-        out 0x0045, r6
+        out 0x0045, r6  ; CIO1 port A data path polarity
         ld r6, #0xff
-        out 0x0047, r6
+        out 0x0047, r6  ; CIO1 port A data direction
         ld r6, #0x00
-        out 0x0049, r6
+        out 0x0049, r6  ; CIO1 port A special I/O control
         ld r6, #0x80
-        out 0x004b, r6
+        out 0x004b, r6  ; CIO1 port A pattern polarity
         ld r6, #0x00
-        out 0x004d, r6
+        out 0x004d, r6  ; CIO1 port A pattern transition
         ld r6, #0x80
-        out 0x004f, r6
+        out 0x004f, r6  ; CIO1 port A pattern mask
         ld r6, #0x08
-        out 0x0005, r6
+        out 0x0005, r6  ; CIO1 port A interrupt vector
         ld r6, #0xe0
-        out 0x0011, r6
+        out 0x0011, r6  ; CIO1 port A command and status
         ld r6, #0x00
-        out 0x000b, r6
+        out 0x000b, r6  ; CIO1 port C data path polarity
         ld r6, #0x07
-        out 0x000d, r6
+        out 0x000d, r6  ; CIO1 port C data direction
         ld r6, #0x00
-        out 0x000f, r6
+        out 0x000f, r6  ; CIO1 port C special I/O control
         ld r6, #0x70
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x94
-        out 0x0003, r6
+        out 0x0003, r6  ; CIO1 master configuration control
         ld r6, #0x02
-        out 0x0205, r6
+        out 0x0205, r6  ; keyboard enable
         ld r6, #0x00
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x08
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x91
-        out 0x001d, r6
+        out 0x001d, r6  ; CIO1 port B data
         ld r6, #0xc0
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x4c
-        out 0x0109, r6
+        out 0x0109, r6  ; SCC channel B WR4
         ld r6, #0x14
-        out 0x0105, r6
+        out 0x0105, r6  ; SCC channel B WR2
         ld r6, #0xc0
-        out 0x0107, r6
+        out 0x0107, r6  ; SCC channel B WR3
         ld r6, #0xe2
-        out 0x010b, r6
+        out 0x010b, r6  ; SCC channel B WR5
         ld r6, #0x00
-        out 0x010d, r6
+        out 0x010d, r6  ; SCC channel B WR6
         ld r6, #0x00
-        out 0x010f, r6
+        out 0x010f, r6  ; SCC channel B WR7
         ld r6, #0x00
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x00
-        out 0x0115, r6
+        out 0x0115, r6  ; SCC channel B WR10
         ld r6, #0x56
-        out 0x0117, r6
+        out 0x0117, r6  ; SCC channel B WR11
         ld r6, #0x11
-        out 0x0119, r6
+        out 0x0119, r6  ; SCC channel B WR12
         ld r6, #0x00
-        out 0x011b, r6
+        out 0x011b, r6  ; SCC channel B WR13
         ld r6, #0x02
-        out 0x011d, r6
+        out 0x011d, r6  ; SCC channel B WR14
         ld r6, #0x03
-        out 0x011d, r6
+        out 0x011d, r6  ; SCC channel B WR14
         ld r6, #0xc1
-        out 0x0107, r6
+        out 0x0107, r6  ; SCC channel B WR3
         ld r6, #0xea
-        out 0x010b, r6
+        out 0x010b, r6  ; SCC channel B WR5
         ld r6, #0x00
-        out 0x011f, r6
+        out 0x011f, r6  ; SCC channel B WR15
         ld r6, #0x10
-        out 0x0101, r6
+        out 0x0101, r6  ; SCC channel B WR0
         ld r6, #0x10
-        out 0x0101, r6
+        out 0x0101, r6  ; SCC channel B WR0
         ld r6, #0x01
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x00
-        out 0x0103, r6
+        out 0x0103, r6  ; SCC channel B WR1
         ld r6, #0x01
-        out 0x0081, r6
+        out 0x0081, r6  ; CIO2 master interrupt control
         ld r6, #0x00
-        out 0x0081, r6
+        out 0x0081, r6  ; CIO2 master interrupt control
+        ; CIO2 master configuration control (port 0083): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x0083, r6
         ld r6, #0x02
@@ -2430,6 +2658,7 @@ diagnostics:
         out 0x0083, r6
         ld r6, #0x00
         out 0x0083, r6
+        ; CIO2 port A mode (port 00C1): one bit at a time, then zero.
         ld r6, #0x01
         out 0x00c1, r6
         ld r6, #0x02
@@ -2448,6 +2677,7 @@ diagnostics:
         out 0x00c1, r6
         ld r6, #0x00
         out 0x00c1, r6
+        ; CIO2 port B mode (port 00D1): one bit at a time, then zero.
         ld r6, #0x01
         out 0x00d1, r6
         ld r6, #0x02
@@ -2466,6 +2696,7 @@ diagnostics:
         out 0x00d1, r6
         ld r6, #0x00
         out 0x00d1, r6
+        ; CIO2 port A handshake (port 00C3): one bit at a time, then zero.
         ld r6, #0x01
         out 0x00c3, r6
         ld r6, #0x02
@@ -2484,6 +2715,7 @@ diagnostics:
         out 0x00c3, r6
         ld r6, #0x00
         out 0x00c3, r6
+        ; CIO2 port B handshake (port 00D3): one bit at a time, then zero.
         ld r6, #0x01
         out 0x00d3, r6
         ld r6, #0x02
@@ -2502,6 +2734,8 @@ diagnostics:
         out 0x00d3, r6
         ld r6, #0x00
         out 0x00d3, r6
+        ; CIO2 port A data path polarity (port 00C5): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x00c5, r6
         ld r6, #0x02
@@ -2520,6 +2754,8 @@ diagnostics:
         out 0x00c5, r6
         ld r6, #0x00
         out 0x00c5, r6
+        ; CIO2 port B data path polarity (port 00D5): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x00d5, r6
         ld r6, #0x02
@@ -2538,6 +2774,8 @@ diagnostics:
         out 0x00d5, r6
         ld r6, #0x00
         out 0x00d5, r6
+        ; CIO2 port C data path polarity (port 008B): the bits 01, 02, 04,
+        ; 08 one at a time, then zero.
         ld r6, #0x01
         out 0x008b, r6
         ld r6, #0x02
@@ -2548,6 +2786,8 @@ diagnostics:
         out 0x008b, r6
         ld r6, #0x00
         out 0x008b, r6
+        ; CIO2 port A data direction (port 00C7): one bit at a time, then
+        ; zero.
         ld r6, #0x01
         out 0x00c7, r6
         ld r6, #0x02
@@ -2566,6 +2806,8 @@ diagnostics:
         out 0x00c7, r6
         ld r6, #0x00
         out 0x00c7, r6
+        ; CIO2 port B data direction (port 00D7): one bit at a time, then
+        ; zero.
         ld r6, #0x01
         out 0x00d7, r6
         ld r6, #0x02
@@ -2584,6 +2826,8 @@ diagnostics:
         out 0x00d7, r6
         ld r6, #0x00
         out 0x00d7, r6
+        ; CIO2 port C data direction (port 008D): the bits 01, 02, 04, 08
+        ; one at a time, then zero.
         ld r6, #0x01
         out 0x008d, r6
         ld r6, #0x02
@@ -2594,6 +2838,8 @@ diagnostics:
         out 0x008d, r6
         ld r6, #0x00
         out 0x008d, r6
+        ; CIO2 port A special I/O control (port 00C9): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x00c9, r6
         ld r6, #0x02
@@ -2612,6 +2858,8 @@ diagnostics:
         out 0x00c9, r6
         ld r6, #0x00
         out 0x00c9, r6
+        ; CIO2 port B special I/O control (port 00D9): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x00d9, r6
         ld r6, #0x02
@@ -2630,6 +2878,8 @@ diagnostics:
         out 0x00d9, r6
         ld r6, #0x00
         out 0x00d9, r6
+        ; CIO2 port C special I/O control (port 008F): the bits 01, 02, 04,
+        ; 08 one at a time, then zero.
         ld r6, #0x01
         out 0x008f, r6
         ld r6, #0x02
@@ -2640,6 +2890,7 @@ diagnostics:
         out 0x008f, r6
         ld r6, #0x00
         out 0x008f, r6
+        ; CIO2 port A data (port 009B): one bit at a time, then zero.
         ld r6, #0x01
         out 0x009b, r6
         ld r6, #0x02
@@ -2658,6 +2909,7 @@ diagnostics:
         out 0x009b, r6
         ld r6, #0x00
         out 0x009b, r6
+        ; CIO2 port B data (port 009D): one bit at a time, then zero.
         ld r6, #0x01
         out 0x009d, r6
         ld r6, #0x02
@@ -2676,6 +2928,8 @@ diagnostics:
         out 0x009d, r6
         ld r6, #0x00
         out 0x009d, r6
+        ; CIO2 port A pattern polarity (port 00CB): one bit at a time, then
+        ; zero.
         ld r6, #0x01
         out 0x00cb, r6
         ld r6, #0x02
@@ -2694,6 +2948,8 @@ diagnostics:
         out 0x00cb, r6
         ld r6, #0x00
         out 0x00cb, r6
+        ; CIO2 port B pattern polarity (port 00DB): one bit at a time, then
+        ; zero.
         ld r6, #0x01
         out 0x00db, r6
         ld r6, #0x02
@@ -2712,6 +2968,8 @@ diagnostics:
         out 0x00db, r6
         ld r6, #0x00
         out 0x00db, r6
+        ; CIO2 port A pattern transition (port 00CD): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x00cd, r6
         ld r6, #0x02
@@ -2730,6 +2988,8 @@ diagnostics:
         out 0x00cd, r6
         ld r6, #0x00
         out 0x00cd, r6
+        ; CIO2 port B pattern transition (port 00DD): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x00dd, r6
         ld r6, #0x02
@@ -2748,6 +3008,8 @@ diagnostics:
         out 0x00dd, r6
         ld r6, #0x00
         out 0x00dd, r6
+        ; CIO2 port A pattern transition (port 00CD): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x00cd, r6
         ld r6, #0x02
@@ -2766,6 +3028,8 @@ diagnostics:
         out 0x00cd, r6
         ld r6, #0x00
         out 0x00cd, r6
+        ; CIO2 port A pattern mask (port 00CF): one bit at a time, then
+        ; zero.
         ld r6, #0x01
         out 0x00cf, r6
         ld r6, #0x02
@@ -2784,6 +3048,8 @@ diagnostics:
         out 0x00cf, r6
         ld r6, #0x00
         out 0x00cf, r6
+        ; CIO2 port B pattern mask (port 00DF): one bit at a time, then
+        ; zero.
         ld r6, #0x01
         out 0x00df, r6
         ld r6, #0x02
@@ -2803,17 +3069,18 @@ diagnostics:
         ld r6, #0x00
         out 0x00df, r6
         ld r6, #0x04
-        out 0x0095, r6
+        out 0x0095, r6  ; CIO2 timer 1 command and status
         ld r6, #0x00
-        out 0x0095, r6
+        out 0x0095, r6  ; CIO2 timer 1 command and status
         ld r6, #0x04
-        out 0x0097, r6
+        out 0x0097, r6  ; CIO2 timer 2 command and status
         ld r6, #0x00
-        out 0x0097, r6
+        out 0x0097, r6  ; CIO2 timer 2 command and status
         ld r6, #0x04
-        out 0x0099, r6
+        out 0x0099, r6  ; CIO2 timer 3 command and status
         ld r6, #0x00
-        out 0x0099, r6
+        out 0x0099, r6  ; CIO2 timer 3 command and status
+        ; CIO2 timer 1 mode (port 00B9): one bit at a time, then zero.
         ld r6, #0x01
         out 0x00b9, r6
         ld r6, #0x02
@@ -2832,6 +3099,7 @@ diagnostics:
         out 0x00b9, r6
         ld r6, #0x00
         out 0x00b9, r6
+        ; CIO2 timer 2 mode (port 00BB): one bit at a time, then zero.
         ld r6, #0x01
         out 0x00bb, r6
         ld r6, #0x02
@@ -2850,6 +3118,7 @@ diagnostics:
         out 0x00bb, r6
         ld r6, #0x00
         out 0x00bb, r6
+        ; CIO2 timer 3 mode (port 00BD): one bit at a time, then zero.
         ld r6, #0x01
         out 0x00bd, r6
         ld r6, #0x02
@@ -2868,6 +3137,8 @@ diagnostics:
         out 0x00bd, r6
         ld r6, #0x00
         out 0x00bd, r6
+        ; CIO2 timer 1 time constant, high (port 00AD): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x00ad, r6
         ld r6, #0x02
@@ -2886,6 +3157,8 @@ diagnostics:
         out 0x00ad, r6
         ld r6, #0x00
         out 0x00ad, r6
+        ; CIO2 timer 1 time constant, low (port 00AF): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x00af, r6
         ld r6, #0x02
@@ -2904,6 +3177,8 @@ diagnostics:
         out 0x00af, r6
         ld r6, #0x00
         out 0x00af, r6
+        ; CIO2 timer 2 time constant, high (port 00B1): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x00b1, r6
         ld r6, #0x02
@@ -2922,6 +3197,8 @@ diagnostics:
         out 0x00b1, r6
         ld r6, #0x00
         out 0x00b1, r6
+        ; CIO2 timer 2 time constant, low (port 00B3): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x00b3, r6
         ld r6, #0x02
@@ -2940,6 +3217,8 @@ diagnostics:
         out 0x00b3, r6
         ld r6, #0x00
         out 0x00b3, r6
+        ; CIO2 timer 3 time constant, high (port 00B5): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x00b5, r6
         ld r6, #0x02
@@ -2958,6 +3237,8 @@ diagnostics:
         out 0x00b5, r6
         ld r6, #0x00
         out 0x00b5, r6
+        ; CIO2 timer 3 time constant, low (port 00B7): one bit at a time,
+        ; then zero.
         ld r6, #0x01
         out 0x00b7, r6
         ld r6, #0x02
@@ -2976,6 +3257,8 @@ diagnostics:
         out 0x00b7, r6
         ld r6, #0x00
         out 0x00b7, r6
+        ; CIO2 port A interrupt vector (port 0085): the bits 10, 20, 40, 80
+        ; one at a time, then zero.
         ld r6, #0x10
         out 0x0085, r6
         ld r6, #0x20
@@ -2986,6 +3269,8 @@ diagnostics:
         out 0x0085, r6
         ld r6, #0x00
         out 0x0085, r6
+        ; CIO2 port B interrupt vector (port 0087): the bits 10, 20, 40, 80
+        ; one at a time, then zero.
         ld r6, #0x10
         out 0x0087, r6
         ld r6, #0x20
@@ -2996,6 +3281,8 @@ diagnostics:
         out 0x0087, r6
         ld r6, #0x00
         out 0x0087, r6
+        ; CIO2 counter/timer interrupt vector (port 0089): the bits 10, 20,
+        ; 40, 80 one at a time, then zero.
         ld r6, #0x10
         out 0x0089, r6
         ld r6, #0x20
@@ -3006,88 +3293,92 @@ diagnostics:
         out 0x0089, r6
         ld r6, #0x00
         out 0x0089, r6
+        ; CIO2 is tested. Load the working values of CIO1 and the SCC
+        ; again.
         ld r6, #0x1a
-        out 0x0041, r6
+        out 0x0041, r6  ; CIO1 port A mode
         ld r6, #0x00
-        out 0x0043, r6
+        out 0x0043, r6  ; CIO1 port A handshake
         ld r6, #0x00
-        out 0x0045, r6
+        out 0x0045, r6  ; CIO1 port A data path polarity
         ld r6, #0xff
-        out 0x0047, r6
+        out 0x0047, r6  ; CIO1 port A data direction
         ld r6, #0x00
-        out 0x0049, r6
+        out 0x0049, r6  ; CIO1 port A special I/O control
         ld r6, #0x80
-        out 0x004b, r6
+        out 0x004b, r6  ; CIO1 port A pattern polarity
         ld r6, #0x00
-        out 0x004d, r6
+        out 0x004d, r6  ; CIO1 port A pattern transition
         ld r6, #0x80
-        out 0x004f, r6
+        out 0x004f, r6  ; CIO1 port A pattern mask
         ld r6, #0x08
-        out 0x0005, r6
+        out 0x0005, r6  ; CIO1 port A interrupt vector
         ld r6, #0xe0
-        out 0x0011, r6
+        out 0x0011, r6  ; CIO1 port A command and status
         ld r6, #0x00
-        out 0x000b, r6
+        out 0x000b, r6  ; CIO1 port C data path polarity
         ld r6, #0x07
-        out 0x000d, r6
+        out 0x000d, r6  ; CIO1 port C data direction
         ld r6, #0x00
-        out 0x000f, r6
+        out 0x000f, r6  ; CIO1 port C special I/O control
         ld r6, #0x70
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x94
-        out 0x0003, r6
+        out 0x0003, r6  ; CIO1 master configuration control
         ld r6, #0x02
-        out 0x0205, r6
+        out 0x0205, r6  ; keyboard enable
         ld r6, #0x00
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x08
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x92
-        out 0x001d, r6
+        out 0x001d, r6  ; CIO1 port B data
         ld r6, #0xc0
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x4c
-        out 0x0109, r6
+        out 0x0109, r6  ; SCC channel B WR4
         ld r6, #0x14
-        out 0x0105, r6
+        out 0x0105, r6  ; SCC channel B WR2
         ld r6, #0xc0
-        out 0x0107, r6
+        out 0x0107, r6  ; SCC channel B WR3
         ld r6, #0xe2
-        out 0x010b, r6
+        out 0x010b, r6  ; SCC channel B WR5
         ld r6, #0x00
-        out 0x010d, r6
+        out 0x010d, r6  ; SCC channel B WR6
         ld r6, #0x00
-        out 0x010f, r6
+        out 0x010f, r6  ; SCC channel B WR7
         ld r6, #0x00
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x00
-        out 0x0115, r6
+        out 0x0115, r6  ; SCC channel B WR10
         ld r6, #0x56
-        out 0x0117, r6
+        out 0x0117, r6  ; SCC channel B WR11
         ld r6, #0x11
-        out 0x0119, r6
+        out 0x0119, r6  ; SCC channel B WR12
         ld r6, #0x00
-        out 0x011b, r6
+        out 0x011b, r6  ; SCC channel B WR13
         ld r6, #0x02
-        out 0x011d, r6
+        out 0x011d, r6  ; SCC channel B WR14
         ld r6, #0x03
-        out 0x011d, r6
+        out 0x011d, r6  ; SCC channel B WR14
         ld r6, #0xc1
-        out 0x0107, r6
+        out 0x0107, r6  ; SCC channel B WR3
         ld r6, #0xea
-        out 0x010b, r6
+        out 0x010b, r6  ; SCC channel B WR5
         ld r6, #0x00
-        out 0x011f, r6
+        out 0x011f, r6  ; SCC channel B WR15
         ld r6, #0x10
-        out 0x0101, r6
+        out 0x0101, r6  ; SCC channel B WR0
         ld r6, #0x10
-        out 0x0101, r6
+        out 0x0101, r6  ; SCC channel B WR0
         ld r6, #0x01
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x00
-        out 0x0103, r6
+        out 0x0103, r6  ; SCC channel B WR1
         ld r6, #0x82
-        out 0x0133, r6
+        out 0x0133, r6  ; SCC channel A WR9
+        ; SCC channel A WR2 (port 0125): the bits 10, 20, 40, 80 one at a
+        ; time, then zero.
         ld r6, #0x10
         out 0x0125, r6
         ld r6, #0x20
@@ -3098,6 +3389,7 @@ diagnostics:
         out 0x0125, r6
         ld r6, #0x00
         out 0x0125, r6
+        ; SCC channel A WR12 (port 0139): one bit at a time, then zero.
         ld r6, #0x01
         out 0x0139, r6
         ld r6, #0x02
@@ -3116,6 +3408,7 @@ diagnostics:
         out 0x0139, r6
         ld r6, #0x00
         out 0x0139, r6
+        ; SCC channel A WR13 (port 013B): one bit at a time, then zero.
         ld r6, #0x01
         out 0x013b, r6
         ld r6, #0x02
@@ -3134,6 +3427,8 @@ diagnostics:
         out 0x013b, r6
         ld r6, #0x00
         out 0x013b, r6
+        ; SCC channel A WR15 (port 013F): the bits 02, 08, 10, 20, 40, 80
+        ; one at a time, then zero.
         ld r6, #0x02
         out 0x013f, r6
         ld r6, #0x08
@@ -3149,7 +3444,9 @@ diagnostics:
         ld r6, #0x00
         out 0x013f, r6
         ld r6, #0x42
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
+        ; SCC channel B WR2 (port 0105): the bits 10, 20, 40, 80 one at a
+        ; time, then zero.
         ld r6, #0x10
         out 0x0105, r6
         ld r6, #0x20
@@ -3160,6 +3457,7 @@ diagnostics:
         out 0x0105, r6
         ld r6, #0x00
         out 0x0105, r6
+        ; SCC channel B WR12 (port 0119): one bit at a time, then zero.
         ld r6, #0x01
         out 0x0119, r6
         ld r6, #0x02
@@ -3178,6 +3476,7 @@ diagnostics:
         out 0x0119, r6
         ld r6, #0x00
         out 0x0119, r6
+        ; SCC channel B WR13 (port 011B): one bit at a time, then zero.
         ld r6, #0x01
         out 0x011b, r6
         ld r6, #0x02
@@ -3196,6 +3495,8 @@ diagnostics:
         out 0x011b, r6
         ld r6, #0x00
         out 0x011b, r6
+        ; SCC channel B WR15 (port 011F): the bits 02, 08, 10, 20, 40, 80
+        ; one at a time, then zero.
         ld r6, #0x02
         out 0x011f, r6
         ld r6, #0x08
@@ -3210,124 +3511,126 @@ diagnostics:
         out 0x011f, r6
         ld r6, #0x00
         out 0x011f, r6
+        ; The SCC is tested. Load the working values for the last time.
         ld r6, #0x1a
-        out 0x0041, r6
+        out 0x0041, r6  ; CIO1 port A mode
         ld r6, #0x00
-        out 0x0043, r6
+        out 0x0043, r6  ; CIO1 port A handshake
         ld r6, #0x00
-        out 0x0045, r6
+        out 0x0045, r6  ; CIO1 port A data path polarity
         ld r6, #0xff
-        out 0x0047, r6
+        out 0x0047, r6  ; CIO1 port A data direction
         ld r6, #0x00
-        out 0x0049, r6
+        out 0x0049, r6  ; CIO1 port A special I/O control
         ld r6, #0x80
-        out 0x004b, r6
+        out 0x004b, r6  ; CIO1 port A pattern polarity
         ld r6, #0x00
-        out 0x004d, r6
+        out 0x004d, r6  ; CIO1 port A pattern transition
         ld r6, #0x80
-        out 0x004f, r6
+        out 0x004f, r6  ; CIO1 port A pattern mask
         ld r6, #0x08
-        out 0x0005, r6
+        out 0x0005, r6  ; CIO1 port A interrupt vector
         ld r6, #0xe0
-        out 0x0011, r6
+        out 0x0011, r6  ; CIO1 port A command and status
         ld r6, #0x00
-        out 0x000b, r6
+        out 0x000b, r6  ; CIO1 port C data path polarity
         ld r6, #0x07
-        out 0x000d, r6
+        out 0x000d, r6  ; CIO1 port C data direction
         ld r6, #0x00
-        out 0x000f, r6
+        out 0x000f, r6  ; CIO1 port C special I/O control
         ld r6, #0x70
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x94
-        out 0x0003, r6
+        out 0x0003, r6  ; CIO1 master configuration control
         ld r6, #0x02
-        out 0x0205, r6
+        out 0x0205, r6  ; keyboard enable
         ld r6, #0x00
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x08
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x93
-        out 0x001d, r6
+        out 0x001d, r6  ; CIO1 port B data
         ld r6, #0xc0
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x4c
-        out 0x0109, r6
+        out 0x0109, r6  ; SCC channel B WR4
         ld r6, #0x14
-        out 0x0105, r6
+        out 0x0105, r6  ; SCC channel B WR2
         ld r6, #0xc0
-        out 0x0107, r6
+        out 0x0107, r6  ; SCC channel B WR3
         ld r6, #0xe2
-        out 0x010b, r6
+        out 0x010b, r6  ; SCC channel B WR5
         ld r6, #0x00
-        out 0x010d, r6
+        out 0x010d, r6  ; SCC channel B WR6
         ld r6, #0x00
-        out 0x010f, r6
+        out 0x010f, r6  ; SCC channel B WR7
         ld r6, #0x00
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x00
-        out 0x0115, r6
+        out 0x0115, r6  ; SCC channel B WR10
         ld r6, #0x56
-        out 0x0117, r6
+        out 0x0117, r6  ; SCC channel B WR11
         ld r6, #0x11
-        out 0x0119, r6
+        out 0x0119, r6  ; SCC channel B WR12
         ld r6, #0x00
-        out 0x011b, r6
+        out 0x011b, r6  ; SCC channel B WR13
         ld r6, #0x02
-        out 0x011d, r6
+        out 0x011d, r6  ; SCC channel B WR14
         ld r6, #0x03
-        out 0x011d, r6
+        out 0x011d, r6  ; SCC channel B WR14
         ld r6, #0xc1
-        out 0x0107, r6
+        out 0x0107, r6  ; SCC channel B WR3
         ld r6, #0xea
-        out 0x010b, r6
+        out 0x010b, r6  ; SCC channel B WR5
         ld r6, #0x00
-        out 0x011f, r6
+        out 0x011f, r6  ; SCC channel B WR15
         ld r6, #0x10
-        out 0x0101, r6
+        out 0x0101, r6  ; SCC channel B WR0
         ld r6, #0x10
-        out 0x0101, r6
+        out 0x0101, r6  ; SCC channel B WR0
         ld r6, #0x01
-        out 0x0113, r6
+        out 0x0113, r6  ; SCC channel B WR9
         ld r6, #0x00
-        out 0x0103, r6
+        out 0x0103, r6  ; SCC channel B WR1
         ld r6, #0x94
-        out 0x001d, r6
+        out 0x001d, r6  ; CIO1 port B data
         ld r6, #0x1a
-        out 0x0041, r6
+        out 0x0041, r6  ; CIO1 port A mode
         ld r6, #0x00
-        out 0x0043, r6
+        out 0x0043, r6  ; CIO1 port A handshake
         ld r6, #0x00
-        out 0x0045, r6
+        out 0x0045, r6  ; CIO1 port A data path polarity
         ld r6, #0xff
-        out 0x0047, r6
+        out 0x0047, r6  ; CIO1 port A data direction
         ld r6, #0x00
-        out 0x0049, r6
+        out 0x0049, r6  ; CIO1 port A special I/O control
         ld r6, #0x80
-        out 0x004b, r6
+        out 0x004b, r6  ; CIO1 port A pattern polarity
         ld r6, #0x00
-        out 0x004d, r6
+        out 0x004d, r6  ; CIO1 port A pattern transition
         ld r6, #0x80
-        out 0x004f, r6
+        out 0x004f, r6  ; CIO1 port A pattern mask
         ld r6, #0x08
-        out 0x0005, r6
+        out 0x0005, r6  ; CIO1 port A interrupt vector
         ld r6, #0xe0
-        out 0x0011, r6
+        out 0x0011, r6  ; CIO1 port A command and status
         ld r6, #0x00
-        out 0x000b, r6
+        out 0x000b, r6  ; CIO1 port C data path polarity
         ld r6, #0x07
-        out 0x000d, r6
+        out 0x000d, r6  ; CIO1 port C data direction
         ld r6, #0x00
-        out 0x000f, r6
+        out 0x000f, r6  ; CIO1 port C special I/O control
         ld r6, #0x70
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x94
-        out 0x0003, r6
+        out 0x0003, r6  ; CIO1 master configuration control
         ld r6, #0x02
-        out 0x0205, r6
+        out 0x0205, r6  ; keyboard enable
         ld r6, #0x00
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
         ld r6, #0x08
-        out 0x001f, r6
+        out 0x001f, r6  ; CIO1 port C data
+        ; Now print the result lines and announce the disk boot.
         lda rr4, dlg_cio1       ; on video configs cputs draws these on
         call cputs              ; the video console, not the SCC [C]
         lda rr4, dlg_cio2
@@ -3339,6 +3642,9 @@ diagnostics:
         lda rr4, dlg_boot
         call cputs
         ret
+; The messages. 13, 10 is a new line and 0 ends the text. The wording and
+; the blanks are those of the original ROM, so that a record of the screen
+; or the serial line is identical.
 dlg_cio1:
         ascii "CIO1 (U78) register test: OK"
         db 13, 10, 0
@@ -3378,7 +3684,7 @@ msg_nofile:
         db 13, 10, 0
 
         org 0x2C00
-kern_name:
+kern_name:  ; the file to boot, in the root directory
         ascii "coherent"
 banner1:
         db 13, 10
@@ -3391,12 +3697,19 @@ msg_mem:
 msg_kok:
         ascii "K OK"
         db 13, 10, 0
+; Pairs of register number and value for the 6845: 80 characters a line, 25
+; lines, 14 scan lines each, cursor on scan lines 11 and 12.
 crtc_tab:
         db 0,0x61, 1,0x50, 2,0x52, 3,0x0F, 4,0x19, 5,0x06
         db 6,0x19, 7,0x19, 8,0x02, 9,0x0D, 10,0x0B, 11,0x0C
         db 12,0, 13,0, 14,0, 15,0
 
         org 0x2D00
+; One group of four bytes for each segment, from 0 to 0x3F: base high, base
+; low, limit, attributes. The base counts in units of 256 bytes, so
+; 0x08,0x00 is the address 0x080000. Most segments are mapped to
+; themselves. The exceptions are segments 1 and 0x3F (the parameter block,
+; see mmu_kernel) and 0x30 and 0x31 (the two parts of the kernel).
 mmu_tab:
         db 0x00,0x00,0xFF,0x80, 0x17,0xE4,0xFF,0xC0, 0x02,0x00,0xFF,0x00, 0x03,0x00,0xFF,0x00, 0x04,0x00,0xFF,0x00, 0x05,0x00,0xFF,0x00, 0x06,0x00,0xFF,0x00, 0x07,0x00,0xFF,0x00
         db 0x08,0x00,0xFF,0xC0, 0x09,0x00,0xFF,0xC0, 0x0A,0x00,0xFF,0xC0, 0x0B,0x00,0xFF,0xC0, 0x0C,0x00,0xFF,0xC0, 0x0D,0x00,0xFF,0xC0, 0x0E,0x00,0xFF,0xC0, 0x0F,0x00,0xFF,0xC0
@@ -3731,7 +4044,7 @@ petscii_show:
         push @r14, r1
         push @r14, r4
         push @r14, r5
-        push @r14, r6
+        push @r14, r6  ; the registers are saved only when there is work to do
         push @r14, r7
         push @r14, r8
         push @r14, r9
@@ -3755,6 +4068,9 @@ ps_col:
         sla r6, #3
         add r5, r6
         ld r0, #0               ; 2 * scanline
+; One turn for each of the 22 lines of the cell. ps_rowmap gives the row of
+; the glyph that belongs to the line, and ps_dbl turns its 8 pixels into
+; 16.
 ps_line:
         lda rr10, ps_rowmap
         add r11, r0

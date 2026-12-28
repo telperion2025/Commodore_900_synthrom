@@ -42,10 +42,14 @@ ROM_LO = os.path.join(ROM_DIR, 'EPROM_C_900_boot-L_V_1.0.bin')
 ROM_HI = os.path.join(ROM_DIR, 'EPROM_C_900_boot-H_V_1.0.bin')
 IMAGE = os.path.join(ORACLE, 'assets', 'Coherent.0.7.3.Vol1.Hi.Res.bin')
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -54,6 +58,8 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
+# Run one of the two ROMs up to the entry of the kernel. The same image is
+# in the floppy drive and on the hard disk.
 def boot_run(config, real, maxsteps=30_000_000):
     if real:
         cpu, bus, board = make_machine(config=config, hd_image=IMAGE,
@@ -82,7 +88,11 @@ def pb(ram, off):                      # param block starts at phys 0x17E400
 
 
 def test_s8():
+    # The original EPROMs are not in the repository. Without them the
+    # comparison is skipped, and only the fixed expectations are checked.
     have_roms = os.path.exists(ROM_LO) and os.path.exists(ROM_HI)
+    # The expected bytes for each video card. None means that the byte must
+    # not have the value for the other card.
     for config, b614, b616, b615, b17ff, b1800 in (
             ('hires', 0x3A, 0x80, None, 0x01, 0x00),
             ('lores', 0x00, 0x00, 0x08, 0x00, 0x01)):
@@ -129,6 +139,8 @@ def test_s8():
                   ndiff == 0, '%d diff bytes' % ndiff)
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     test_s8()
     print('test_boot_s8: %d pass, %d fail' % (PASS[0], len(FAILURES)))

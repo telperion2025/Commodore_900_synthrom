@@ -40,13 +40,17 @@ ROM_DIR = z8asm.rom_dir()
 ROM_LO = os.path.join(ROM_DIR, 'EPROM_C_900_boot-L_V_1.0.bin')
 ROM_HI = os.path.join(ROM_DIR, 'EPROM_C_900_boot-H_V_1.0.bin')
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
 KERNEL_ENTRY_PC = 0x300000
-HALT_PC = 0x300FC2
+HALT_PC = 0x300FC2  # where the idle kernel waits
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -55,6 +59,7 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
+# A machine without EPROMs that starts from the synthetic ROM.
 def boot_synth():
     src = os.path.join(HERE, '..', 'src', 'rom', 'boot.asm')
     with open(src) as f:
@@ -64,6 +69,8 @@ def boot_synth():
     return cpu, bus, board, img
 
 
+# Run until the CPU enters the kernel's segment. False if it stops earlier
+# or takes too long.
 def run_to_entry(cpu, board):
     for _ in range(30_000_000):
         board.step()
@@ -74,6 +81,7 @@ def run_to_entry(cpu, board):
     return False
 
 
+# Run until the kernel has nothing left to do and halts.
 def run_to_halt(cpu, board):
     for _ in range(30_000_000):
         board.step()
@@ -82,11 +90,13 @@ def run_to_halt(cpu, board):
     return False
 
 
+# Copy of the RAM, by default the first megabyte.
 def ram_image(board, lo=0x80000, hi=0x180000):
     mem = board.mem
     return bytes(bytearray(mem[i] for i in range(lo, hi)))
 
 
+# The same machine with the original EPROMs.
 def boot_real():
     cpu, bus, board = make_machine(config='server',
                                    boot_roms=(ROM_LO, ROM_HI))
@@ -97,6 +107,8 @@ def test_s5():
     # Real-ROM comparison gates are local-only: the official EPROMs are
     # never committed or fetched in CI (policy), so when they are absent
     # only the synth-side checks with pinned expectations run.
+    # The original EPROMs are not in the repository. Without them the
+    # comparison is skipped, and only the fixed expectations are checked.
     have_roms = os.path.exists(ROM_LO) and os.path.exists(ROM_HI)
     real_ram = rhdc = rboard = rcpu = None
     if have_roms:
@@ -165,6 +177,8 @@ def test_s5():
           and 'Automatic boot in progress' in text, repr(text[:160]))
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     test_s5()
     print('test_boot_s5: %d pass, %d fail' % (PASS[0], len(FAILURES)))

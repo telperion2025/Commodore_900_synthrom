@@ -22,12 +22,16 @@ kit = z8asm._load_kit()
 from c900.machine import make_machine  # noqa: E402
 from c900.storage.hdc import HardDiskController  # noqa: E402
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
-KERNEL_PARK_PC = 0x300FC2
+KERNEL_PARK_PC = 0x300FC2  # where the idle kernel waits
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -36,6 +40,9 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
+# Run until the CPU enters segment 0x30, where the kernel is. The log of
+# the disk controller then shows every read. An entry of the log holds the
+# device, the opcode, the block, the count and the address in memory.
 def test_s3():
     src = os.path.join(HERE, '..', 'src', 'rom', 'boot.asm')
     with open(src) as f:
@@ -94,6 +101,8 @@ def test_s3():
     # see docs/02 S4.
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     test_s3()
     print('test_boot_s3: %d pass, %d fail' % (PASS[0], len(FAILURES)))

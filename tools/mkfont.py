@@ -29,9 +29,9 @@ ROOT = os.path.join(HERE, '..')
 BDF = os.path.join(ROOT, 'third_party', 'spleen', 'spleen-5x8.bdf')
 ASM = os.path.join(ROOT, 'src', 'rom', 'boot.asm')
 
-FONT_BASE = 0x5000
-REC = 66
-ROWS = 22
+FONT_BASE = 0x5000  # address of the record for code 0
+REC = 66  # bytes in a record
+ROWS = 22  # lines in a character cell
 FIRST, LAST = 0x20, 0x7E
 X_MARGIN = 3            # pixels left of the 10-px-wide doubled glyph
 Y_MARGIN = 3            # scanlines above the 16-row doubled glyph
@@ -39,6 +39,8 @@ BEGIN = '; ---- BEGIN GENERATED FONT (tools/mkfont.py --write; do not edit) ----
 END = '; ---- END GENERATED FONT ----'
 
 
+# Read a font in the BDF text format. Returns for each character code the
+# box (width, height, offsets) and the rows of the picture as numbers.
 def parse_bdf(path):
     glyphs = {}
     code = bbx = bitmap = None
@@ -56,18 +58,21 @@ def parse_bdf(path):
             elif p[0] == 'ENDCHAR':
                 glyphs[code] = (bbx, bitmap)
                 bitmap = None
-            elif bitmap is not None:
+            elif bitmap is not None:  # between BITMAP and ENDCHAR
                 bitmap.append(int(p[0], 16))
     return glyphs
 
 
 def glyph_words(bbx, bitmap):
     """22 scanline words for one 5x8 glyph, doubled and centred."""
+    # The margins below fit only this size, so another font is an error.
     if bbx != (5, 8, 0, -1) or len(bitmap) != 8:
         raise ValueError('unexpected glyph box %r' % (bbx,))
     words = [0] * ROWS
     for r, row in enumerate(bitmap):
         w = 0
+        # The rows are bytes with the first pixel in the top bit. Each
+        # pixel becomes two pixels in each of two lines.
         for x in range(5):
             if row & (0x80 >> x):
                 for dx in (0, 1):
@@ -81,6 +86,9 @@ def font_table():
     """{code: 22 scanline words} for codes 0x20..0x7E."""
     g = parse_bdf(BDF)
     table = {c: glyph_words(*g[c]) for c in range(FIRST, LAST + 1)}
+    # The emulator reads text from the screen by comparing cells with this
+    # font. That works only if the blank is empty and no two characters
+    # look alike.
     if any(table[0x20]):
         raise ValueError('space glyph must be blank')
     if len({tuple(w) for w in table.values()}) != LAST - FIRST + 1:
@@ -88,6 +96,7 @@ def font_table():
     return table
 
 
+# The 66 bytes for one character, in the layout described at the top.
 def record_bytes(code, words):
     rec = [0] * 33
     rec[4] = (code << 8) | 0x0010
@@ -98,6 +107,7 @@ def record_bytes(code, words):
     return bytes(out)
 
 
+# The complete text between the two marker lines, ready for boot.asm.
 def asm_block():
     table = font_table()
     lines = [
@@ -120,6 +130,8 @@ def asm_block():
     return '\n'.join(lines) + '\n'
 
 
+# Replace the old block in the source, or add the block at the end if the
+# source has none yet.
 def splice(src, block):
     if BEGIN in src:
         head = src[:src.index(BEGIN)]
@@ -128,6 +140,8 @@ def splice(src, block):
     return src.rstrip('\n') + '\n\n' + block
 
 
+# Without an option the block goes to the screen. --write changes boot.asm,
+# and --check compares only, for the tests.
 def main(argv):
     block = asm_block()
     if '--write' in argv or '--check' in argv:

@@ -32,9 +32,13 @@ ROM_DIR = z8asm.rom_dir()
 ROM_LO = os.path.join(ROM_DIR, 'EPROM_C_900_boot-L_V_1.0.bin')
 ROM_HI = os.path.join(ROM_DIR, 'EPROM_C_900_boot-H_V_1.0.bin')
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
+# Device, opcode (8 read, 12 set the drive parameters), block, count and
+# the buffer address 0x080400.
 EXPECTED_LOG = [
     ('fd', 8, 2, 1, 525312), ('hd', 12, 0, 1, 525312),
     ('hd', 8, 2, 1, 525312), ('hd', 8, 25, 1, 525312),
@@ -45,6 +49,8 @@ EXPECTED_TAIL = ('file not found\r\n\r\ncannot boot!\r\n'
                  'Insert bootable floppy - hit any key twice when ready.\r\n')
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -53,6 +59,8 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
+# Copy of the Coherent disk without a root directory. The caller deletes
+# it.
 def make_nodir_image():
     src = os.path.join(ORACLE, 'assets', 'Coherent.0.7.3.Vol1.Hi.Res.bin')
     with open(src, 'rb') as f:
@@ -64,6 +72,9 @@ def make_nodir_image():
     return path
 
 
+# Run one of the two ROMs for a fixed number of instructions. The number
+# has to cover two waits of 15 million instructions each. Returns the disk
+# log, the text on the serial line, and whether the CPU halted.
 def boot_run(image, real, maxsteps):
     if real:
         cpu, bus, board = make_machine(config='server', hd_image=image,
@@ -85,6 +96,8 @@ def boot_run(image, real, maxsteps):
 
 
 def test_s7():
+    # The original EPROMs are not in the repository. Without them the
+    # comparison is skipped, and only the fixed expectations are checked.
     have_roms = os.path.exists(ROM_LO) and os.path.exists(ROM_HI)
     image = make_nodir_image()
     try:
@@ -105,6 +118,8 @@ def test_s7():
         os.unlink(image)
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     test_s7()
     print('test_boot_s7: %d pass, %d fail' % (PASS[0], len(FAILURES)))

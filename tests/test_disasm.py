@@ -13,10 +13,14 @@ import disasm  # noqa: E402
 
 kit = z8asm._load_kit()
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -25,6 +29,8 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
+# Build words with the assembler's kernel, take them apart again, and
+# compare the names of the instructions.
 def test_vectors():
     pats = disasm.build_patterns(kit)
     vectors = [
@@ -46,6 +52,8 @@ def test_vectors():
               mnem.split()[0] in lines[0], lines[0])
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     test_vectors()
     print('test_disasm: %d pass, %d fail' % (PASS[0], len(FAILURES)))

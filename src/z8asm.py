@@ -8,11 +8,24 @@ the operand, label, directive and image layers on top. Python stdlib only.
 House rules: never guess an encoding - anything unknown raises AsmError.
 """
 
+# How the assembler works
+#
+# The opcode table of the Python emulator is the only source of encodings.
+# Each entry (a "handler") has a name such as Z01_ssN0_dddd: the opcode
+# byte in hex, followed by one token for each remaining field, in the order
+# in which the fields stand in the instruction. The assembler compares the
+# kinds of the operands in the source line with the tokens of each
+# candidate, and the test kit's asm() then packs the first word.
+#
+# Two passes are needed because code may refer to a label further down.
+# Pass 1 finds the size of each instruction and so the address of each
+# label. Pass 2 writes the bytes. Both passes must agree on the size, so
+# the size never depends on whether a label is known yet.
 import os
 import sys
 
-ROM_WINDOW = 0x8000
-EPROM_SIZE = 0x4000
+ROM_WINDOW = 0x8000  # the whole image, 32 KB
+EPROM_SIZE = 0x4000  # each of the two chips
 
 # Condition-code nibbles [C: z8001_native.cc tuple order].
 CC = {'F': 0, 'LT': 1, 'LE': 2, 'ULE': 3, 'OV': 4, 'MI': 5,
@@ -22,12 +35,17 @@ CC = {'F': 0, 'LT': 1, 'LE': 2, 'ULE': 3, 'OV': 4, 'MI': 5,
       'FCW': 2, 'REFRESH': 3, 'PSAPSEG': 4, 'PSAPOFF': 5,
       'NSPSEG': 6, 'NSPOFF': 7}
 
+# Tokens of the handler names, by what kind of operand they stand for. The
+# first letter of a register token tells its role: d destination, s source.
 _REG_TOK = ('dddd', 'ssss', 'aaaa', 'bbbb', 'rrrr')
-_IND_TOK = ('ddN0', 'ssN0')
-_CC_TOK = ('cccc', '0ccc', '1ccc')
+_IND_TOK = ('ddN0', 'ssN0')  # register that holds an address
+_CC_TOK = ('cccc', '0ccc', '1ccc')  # condition code
 _IMM_TOK = ('imm8', 'imm16', 'imm32')
 
 
+# Raised for everything the assembler does not understand. The callers
+# print the text and stop, so a mistake never ends up as wrong bytes in the
+# image.
 class AsmError(Exception):
     pass
 
@@ -85,29 +103,33 @@ def _load_kit():
 
 # ---------------------------------------------------------------- operands
 
+# Each class stands for one kind of operand. "slots" says which token kinds
+# the operand can fill in a handler name; an indexed address fills two.
 class Op:
     pass
 
 
-class Reg(Op):
+class Reg(Op):  # r3, r3b, rr2, rq0
     def __init__(self, n, kind):
         self.n, self.kind = n, kind          # kind: 'b' byte, 'w' word,
         self.slots = ['REG']                 # 'l' long pair, 'q' quad
 
 
-class Ind(Op):
+class Ind(Op):  # @r2
     def __init__(self, n):
         self.n = n
         self.slots = ['IND']
 
 
-class Imm(Op):
+class Imm(Op):  # #value
     def __init__(self, expr):
         self.expr = expr
         self.slots = ['IMM']
 
 
-class Addr(Op):
+class Addr(Op):  # address or label
+    # force_long asks for the two-word form of an address even if one word
+    # would be enough.
     def __init__(self, expr, force_long=False):
         self.expr, self.force_long = expr, force_long
         self.slots = ['ADDR']
@@ -125,7 +147,7 @@ class RegIdx(Op):                           # rN(idx16)
         self.slots = ['IND', 'IMM16']
 
 
-class Cc(Op):
+class Cc(Op):  # NE, GE, ...; also control registers of ldctl
     def __init__(self, name):
         self.name = name.upper()
         self.slots = ['CC']
@@ -137,6 +159,9 @@ class Dsp(Op):                              # branch displacement to label
         self.slots = ['DSP']
 
 
+# Decide what a piece of operand text is. The order of the tests matters:
+# condition codes come before registers and labels, and a name that starts
+# with "r" but is not a register is taken as a label.
 def _parse_operand(text):
     text = text.strip()
     if text.startswith('#'):
@@ -161,6 +186,8 @@ def _parse_operand(text):
     return Addr(text)
 
 
+# Split "base(inner)" at the parenthesis that belongs to the final ")".
+# Returns None if the text does not end with one.
 def _match_paren(text):
     if not text.endswith(')'):
         return None
@@ -175,6 +202,7 @@ def _match_paren(text):
     return None
 
 
+# Register number from any spelling: r3, r3b, rr2 or rq0.
 def _reg_num(text):
     low = text.strip().lower()
     for p in ('rr', 'rq'):
@@ -187,6 +215,7 @@ def _reg_num(text):
     raise AsmError('bad register %r' % text)
 
 
+# Size of the register from the spelling: byte, word, long pair or quad.
 def _reg_kind(text):
     low = text.strip().lower()
     if low.endswith('b'):
@@ -198,6 +227,7 @@ def _reg_kind(text):
     return 'w'
 
 
+# Split at commas, except inside parentheses.
 def _split_operands(text):
     out, depth, cur = [], 0, ''
     for ch in text:
@@ -217,6 +247,8 @@ def _split_operands(text):
 
 # ------------------------------------------------------------- handler pick
 
+# Translate the tokens of a handler name into operand kinds. Tokens that
+# hold fixed bits are left out, since no operand belongs to them.
 def _handler_slots(handler):
     slots = []
     for tok in handler.split('_')[1:]:
@@ -243,8 +275,13 @@ def _handler_slots(handler):
     return slots
 
 
+# Order in which register tokens take the operands: the destination first,
+# as in the source text, even where the instruction word has the source
+# first.
 _LETTER_PRIORITY = 'dsabr'
 
+# Instructions whose plain number is an I/O port. The parser would
+# otherwise read it as a memory address.
 _IO_MNEMS = {'in', 'out', 'inb', 'outb', 'sin', 'sout', 'sinb', 'soutb',
              'ini', 'outi', 'inib', 'outib', 'sini', 'souti', 'sinib',
              'soutib', 'ind', 'outd', 'sind', 'soutd', 'indb', 'outdb',
@@ -260,13 +297,18 @@ def _handler_reg_seq(handler):
     return [(t[0], 'IND' if t in _IND_TOK else 'REG') for t in toks]
 
 
+# The same kind of list for the operands, to compare with _handler_reg_seq.
 def _op_reg_seq(ops):
     return [('IND' if isinstance(o, Ind) else 'REG')
             for o in ops if isinstance(o, (Reg, Ind))]
 
 
+# True if the operands fit the handler. The kinds are compared as a sorted
+# list, because the tokens stand in the order of the instruction word and
+# the operands in the order of the source. The tests after that settle the
+# order of the registers.
 def _slots_match(handler, op_slots, ops):
-    def norm(slots):
+    def norm(slots):  # the width of an immediate is chosen later
         return sorted('IMM' if s in ('IMM8', 'IMM16', 'IMM32', 'IMM4') else s
                       for s in slots)
     if norm(_handler_slots(handler)) != norm(op_slots):
@@ -288,6 +330,10 @@ def _slots_match(handler, op_slots, ops):
     return True
 
 
+# Choose the encoding for an instruction. imm_hint is the smallest width in
+# bits that the immediate may have; the caller gives 16, so that a value is
+# never cut to 8 bits without notice. Two forms of the same length are an
+# error, not a guess.
 def _pick_handler(kit, mnem, ops, imm_hint=None):
     cands = kit.handlers_for(mnem)
     if not cands:
@@ -303,11 +349,11 @@ def _pick_handler(kit, mnem, ops, imm_hint=None):
         # Prefer an immediate width that fits the hint, else the fewest
         # trailing words (packed forms first), then alphabetical - but
         # never silently when still tied.
-        def width(h):
+        def width(h):  # bits of the immediate field
             return {'IMM8': 8, 'IMM16': 16, 'IMM32': 32}.get(
                 next((s for s in _handler_slots(h) if s.startswith('IMM')),
                      'IMM16'), 16)
-        def nwords(h):
+        def nwords(h):  # words that follow the first one
             n = 0
             for s in _handler_slots(h):
                 if s == 'IMM8':
@@ -330,12 +376,16 @@ def _pick_handler(kit, mnem, ops, imm_hint=None):
 
 # ---------------------------------------------------------------- encoding
 
+# Value of an immediate, which may be a number or an expression.
 def _imm_value(expr, labels):
     if isinstance(expr, int):
         return expr
     return _resolve(expr, labels)
 
 
+# Value of an expression: a label, a number in any Python notation, or a
+# sum or difference of the two. A name that is not known raises AsmError;
+# pass 1 relies on that for labels further down.
 def _resolve(expr, labels):
     expr = expr.strip()
     if expr in labels:
@@ -359,12 +409,18 @@ def _da_words(value, force_long):
     Short: one word (seg<<8)|off8 with bit15 clear. Long: word1 with bit15
     set, word2 = 16-bit offset."""
     value &= 0x7FFFFF
+    # A segmented address in a register pair or in memory has the segment
+    # in bits 16-22. The instruction uses its own layout, described above.
     seg, off = (value >> 16) & 0x7F, value & 0xFFFF
     if not force_long and off < 0x100:
         return [(seg << 8) | off]
     return [0x8000 | (seg << 8) | (off & 0xFF), off & 0xFFFF]
 
 
+# The loop walks through the tokens of the handler name and takes the
+# operands in turn. Values for the first word go to "fields", and
+# everything that needs a word of its own is kept in "trailing" for the
+# end.
 def _encode(kit, handler, ops, labels, instr_addr):
     """Encode one instruction to a list of 16-bit words."""
     fields = {}
@@ -383,6 +439,8 @@ def _encode(kit, handler, ops, labels, instr_addr):
             op = reg_assign[tok]
             fields[tok[0]] = op.n
             if isinstance(op, Reg):
+                # The CPU has pairs only at even numbers and quads only at
+                # multiples of 4.
                 if op.kind == 'l' and op.n % 2:
                     raise AsmError('long register pair must be even: r%d' % op.n)
                 if op.kind == 'q' and op.n % 4:
@@ -407,9 +465,15 @@ def _encode(kit, handler, ops, labels, instr_addr):
         elif tok in ('dsp8', 'dsp12'):
             op = rest[opi]
             opi += 1
+            # The distance counts in words from the instruction after the
+            # branch.
             target = _resolve(op.expr, labels)
             dsp = (target - (instr_addr + 2 * _instr_size(kit, handler,
                                                          ops, labels))) // 2
+            # The check below allows only half of what the CPU can reach:
+            # 64 words for the 8-bit form instead of 128. This is safe but
+            # strict, and it is why the ROM uses jp in some loops where jr
+            # would do.
             limit = 0x80 if tok == 'dsp8' else 0x800
             if not (-limit // 2 <= dsp < limit // 2):
                 raise AsmError('displacement out of range: %d' % dsp)
@@ -431,6 +495,8 @@ def _encode(kit, handler, ops, labels, instr_addr):
             fields['x'] = op.n
         else:
             pass
+    # The words that follow come in the order of the tokens, high word
+    # first.
     word1 = kit.asm(handler, **fields)
     words = [word1]
     for kind, op in trailing:
@@ -464,7 +530,7 @@ def _is_const(expr, labels=None):
 def _instr_size(kit, handler, ops, labels):
     """Word count of an encoded instruction without encoding it. Forward
     label addrs reserve the long DA form so pass 1 and pass 2 agree."""
-    n = 1
+    n = 1  # the first word is always there
     opi = 0
     for tok in handler.split('_')[1:]:
         if tok in _REG_TOK or tok in _IND_TOK or tok in _CC_TOK or \
@@ -486,6 +552,8 @@ def _instr_size(kit, handler, ops, labels):
     return n
 
 
+# Words of an address operand. A label always gets the long form, even when
+# its value is small, so that its size does not depend on the pass.
 def _addr_words(op, labels):
     if not _is_const(op.expr):
         try:
@@ -498,6 +566,8 @@ def _addr_words(op, labels):
 
 # ------------------------------------------------------------------ parser
 
+# One piece of the source: a label, a directive or an instruction. Pass 1
+# fills in the address, the handler and the operands for pass 2.
 class Line:
     def __init__(self, kind, text, lineno):
         self.kind, self.text, self.lineno = kind, text, lineno
@@ -506,6 +576,8 @@ class Line:
         self.ops = None
 
 
+# Cut the source into Line objects. A comment starts at the first ";", also
+# inside a quoted string, so a string cannot contain one.
 def _parse(source):
     lines = []
     for n, raw in enumerate(source.splitlines(), 1):
@@ -532,6 +604,8 @@ def _parse(source):
     return lines
 
 
+# One object assembles one source. After assemble() the attribute "labels"
+# holds the address of every label, which the tests use to find routines.
 class Assembler:
     def __init__(self):
         self.kit = _load_kit()
@@ -540,6 +614,8 @@ class Assembler:
         self.chunks = []          # (addr, words|bytes)
         self.size = 0
 
+    # Value of an expression in a directive, where names set by equ count
+    # too.
     def _eval(self, expr):
         expr = expr.strip()
         if expr in self.equ:
@@ -553,7 +629,7 @@ class Assembler:
         for ln in lines:
             ln.addr = addr
             if ln.kind == 'label':
-                self.labels[ln.text] = addr
+                self.labels[ln.text] = addr  # a second use of a name wins
             elif ln.kind == 'dir:org':
                 addr = self._eval(ln.text)
                 if addr % 2:
@@ -584,7 +660,7 @@ class Assembler:
                 hint = None
                 if any(isinstance(o, Imm) for o in ops):
                     hint = 16
-                self.labels['.'] = addr
+                self.labels['.'] = addr  # "." is the current instruction
                 ln.handler = _pick_handler(self.kit, mnem, ops, hint)
                 ln.ops = ops
                 addr += 2 * _instr_size(self.kit, ln.handler, ops, self.labels)
@@ -605,7 +681,7 @@ class Assembler:
                          for o in _split_operands(ln.text)]
                 bs = []
                 for w in words:
-                    bs += [(w >> 8) & 0xFF, w & 0xFF]
+                    bs += [(w >> 8) & 0xFF, w & 0xFF]  # high byte first, as the CPU reads it
                 self.chunks.append((ln.addr, bs))
             elif ln.kind == 'dir:db':
                 bs = [self._eval(o) & 0xFF for o in _split_operands(ln.text)]
@@ -622,6 +698,7 @@ class Assembler:
                 self.chunks.append((ln.addr, bs))
         return self.image()
 
+    # Put all pieces into one 32 KB image. Bytes nobody wrote stay zero.
     def image(self):
         img = bytearray(ROM_WINDOW)
         owner = {}                       # byte address -> chunk start
@@ -651,6 +728,8 @@ class Assembler:
         return lo, hi
 
 
+# Bytes of a quoted string. There are no escapes and no final zero; the
+# source adds those with db.
 def _ascii_bytes(text):
     text = text.strip()
     if len(text) < 2 or text[0] != '"' or text[-1] != '"':

@@ -45,7 +45,7 @@ IMAGE = os.path.join(ORACLE, 'assets', 'Coherent.0.7.3.Vol1.Hi.Res.bin')
 MKFONT = os.path.join(HERE, '..', 'tools', 'mkfont.py')
 
 FONT_BASE = 0x5000
-LINES = [
+LINES = [  # what the ROM prints with 1 MB of memory
     'Commodore C900 diagnostics V1.0 (6/14/85)',
     'Memory test: 1024K OK',
     'CIO1 (U78) register test: OK',
@@ -56,10 +56,14 @@ LINES = [
 ]
 DONE = 'Automatic boot in progress'
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -87,6 +91,8 @@ def font_templates(img):
     return tpl
 
 
+# Read the picture back as text: compare each cell with every glyph of the
+# font. A cell that matches none becomes "?".
 def hires_decode(vram, tpl):
     rows = []
     for r in range(24):
@@ -126,6 +132,7 @@ def boot(config, img, real, maxsteps=9_000_000):
     return board, cpu, rows
 
 
+# Checks on the font in the image. No machine is started.
 def test_font(img, labels):
     r = subprocess.run([sys.executable, MKFONT, '--check'],
                        capture_output=True, text=True)
@@ -144,6 +151,8 @@ def test_font(img, labels):
     check('S14 font: space glyph blank', tpl.get((0,) * 22) == ' ')
 
 
+# The screen as it should be: the lines from first_row on, blanks
+# elsewhere, and on hi-res the cursor as an underscore.
 def expected_rows(first_row, nrows, ncols, cursor_row=None):
     rows = [' ' * ncols] * nrows
     for i, s in enumerate(LINES):
@@ -210,6 +219,7 @@ def test_scratch_cleared(img, labels):
               'pc=%06x cells=%s' % (cpu.pc, cells))
 
 
+# The same screens drawn by the original ROM.
 def test_real(img, srows_lo, sboard_lo, srows_hi):
     rboard, rcpu, rrows = boot('lores', img, True)
     check('S14 lores: screen text identical to the real ROM',
@@ -225,6 +235,8 @@ def test_real(img, srows_lo, sboard_lo, srows_hi):
           rrows == srows_hi, '%r' % [r.rstrip() for r in rrows[:9]])
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     img, labels = assemble()
     test_font(img, labels)

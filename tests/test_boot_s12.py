@@ -29,12 +29,17 @@ ROM_LO = os.path.join(ROM_DIR, 'EPROM_C_900_boot-L_V_1.0.bin')
 ROM_HI = os.path.join(ROM_DIR, 'EPROM_C_900_boot-H_V_1.0.bin')
 IMAGE = os.path.join(ORACLE, 'assets', 'Coherent.0.7.3.Vol1.Hi.Res.bin')
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 LOW_SIZES = (64, 128, 256, 384)
+# The two digits that the message shows for each memory size.
 BANK_HEX = {64: '12', 128: '14', 256: '18', 384: '1C'}
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -50,6 +55,8 @@ def expected_text(kb):
             % BANK_HEX[kb])
 
 
+# Run one of the two ROMs. With so little memory it never reaches a kernel,
+# so the run normally ends at maxsteps.
 def boot_once(real, kb, maxsteps=20_000_000):
     kw = dict(config='server', ram_kb=kb, hd_image=IMAGE)
     if real:
@@ -69,7 +76,11 @@ def boot_once(real, kb, maxsteps=20_000_000):
     return cpu.pc, cpu.halt, len(hdc.command_log), board.scc_console.text()
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
+    # The original EPROMs are not in the repository. Without them the
+    # comparison is skipped, and only the fixed expectations are checked.
     have_roms = os.path.exists(ROM_LO) and os.path.exists(ROM_HI)
     for kb in LOW_SIZES:
         spc, sh, sn, stext = boot_once(False, kb)
