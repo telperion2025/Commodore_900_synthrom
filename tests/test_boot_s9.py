@@ -37,13 +37,14 @@ ROM_LO = os.path.join(ROM_DIR, 'EPROM_C_900_boot-L_V_1.0.bin')
 ROM_HI = os.path.join(ROM_DIR, 'EPROM_C_900_boot-H_V_1.0.bin')
 IMAGE = os.path.join(ORACLE, 'assets', 'Coherent.0.7.3.Vol1.Hi.Res.bin')
 
-KERNEL_PARK_PC = 0x300fc2
-PARK_STABLE = 300_000
-BOOT_STEPS = 20_000_000
-SETTLE_STEPS = 100_000
-CONSUME_STEPS = 600_000
-PHASE_STEPS = 6_000_000
+KERNEL_PARK_PC = 0x300fc2  # where the idle kernel waits
+PARK_STABLE = 300_000  # steps at one address that count as idle
+BOOT_STEPS = 20_000_000  # limit for the boot
+SETTLE_STEPS = 100_000  # pause after each key
+CONSUME_STEPS = 600_000  # limit for the kernel to take a key
+PHASE_STEPS = 6_000_000  # time for a command to finish
 
+# The keys as codes of the C900 keyboard, one for each key press.
 GETTY_LINE = [0x35, 0x12, 0x14, 0x2e, 0x35, 0x22, 0x12, 0x14,
               0x14, 0x15, 0x1c]           # "/etc/getty" + Enter
 ROOT_LINE = [0x13, 0x18, 0x18, 0x14, 0x1c]  # "root" + Enter
@@ -52,10 +53,14 @@ LS_LINE = [0x26, 0x1F, 0x39, 0x35, 0x23, 0x20, 0x1c]  # "ls /hd" + Enter
 EXPECTED_CONSOLE = (b'load: kv: device busy\n# \x00\x01\x03'
                     b'# /hd: no such file or directory\n# ')
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -64,6 +69,7 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
+# Run until the program counter stays at one address for a long time.
 def boot_to_shell(cpu, board):
     last, same = None, 0
     for _ in range(BOOT_STEPS):
@@ -76,6 +82,9 @@ def boot_to_shell(cpu, board):
             break
 
 
+# Press the keys one after the other. The code goes into the emulated
+# keyboard, and the "interrupt pending" bit tells the kernel about it. The
+# next key follows only when the kernel has taken the code.
 def type_codes(cpu, board, codes):
     kb = board.keyboard
     for code in codes:
@@ -106,6 +115,9 @@ def run_session(real):
     console = bytearray()
     orig_dt = type(cpu)._deliver_trap
 
+    # Runs before each trap. System call 4 of a user program is write. The
+    # character is in register 12 at that moment, so this collects the
+    # output without reading the screen.
     def dt(self, *args, **kwargs):
         try:
             if (self.trap_req == 3 and not self.sys_mode()
@@ -130,6 +142,8 @@ def run_session(real):
 
 
 def test_s9():
+    # The original EPROMs are not in the repository. Without them the
+    # comparison is skipped, and only the fixed expectations are checked.
     have_roms = os.path.exists(ROM_LO) and os.path.exists(ROM_HI)
     spc, stext, slog = run_session(False)
     check('S9: synth kernel parks at idle HALT 0x300fc2',
@@ -151,6 +165,8 @@ def test_s9():
               'synth %d vs real %d' % (len(slog), len(rlog)))
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     test_s9()
     print('test_boot_s9: %d pass, %d fail' % (PASS[0], len(FAILURES)))

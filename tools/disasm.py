@@ -17,6 +17,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 import z8asm  # noqa: E402
 
 
+# Turn the handler names into bit patterns: a mask with the fixed bits of
+# the first word, and the value those bits must have.
 def build_patterns(kit):
     import json
     path = os.path.join(kit._CORE_DIR, 'opmap.json')
@@ -30,12 +32,14 @@ def build_patterns(kit):
         prefix = toks[0][1:]
         mask = 0
         val = 0
-        nib = 3
+        nib = 3  # position in the word, 3 = the top four bits
         for ch in prefix:
             mask |= 0xF << (4 * nib)
             val |= int(ch, 16) << (4 * nib)
             nib -= 1
         for tok in toks[1:]:
+            # These tokens stand for the words that follow, so the first
+            # word is done.
             if tok in ('imm8', 'imm16', 'imm32', 'addr', 'dsp16'):
                 break
             shift = 4 * nib
@@ -59,6 +63,9 @@ def build_patterns(kit):
     return pats
 
 
+# Decode from start to end and return one line of text for each
+# instruction. If several patterns fit, the one with the most fixed bits is
+# the right one.
 def disasm(img, start, end, pats):
     out = []
     a = start
@@ -69,6 +76,8 @@ def disasm(img, start, end, pats):
             if (w & mask) == val:
                 if best is None or bin(mask).count('1') > bin(best[0]).count('1'):
                     best = (mask, val, handler, mnem)
+        # Not an instruction of the table: print the word and try the next
+        # one.
         if best is None:
             out.append('%04x: %04x  ???' % (a, w))
             a += 2
@@ -79,6 +88,9 @@ def disasm(img, start, end, pats):
         for tok in toks:
             if tok in ('imm8', 'imm16', 'imm32', 'addr', 'dsp16'):
                 trailing.append(tok)
+        # One word is printed for each such token. A 32-bit value or a long
+        # address has two, so its second word appears as an instruction of
+        # its own.
         words = [w]
         for t in trailing:
             if a + 2 * len(words) + 1 < len(img):
@@ -91,7 +103,7 @@ def disasm(img, start, end, pats):
     return out
 
 
-def main():
+def main():  # arguments: image, start, end
     path = sys.argv[1]
     start = int(sys.argv[2], 0)
     end = int(sys.argv[3], 0)

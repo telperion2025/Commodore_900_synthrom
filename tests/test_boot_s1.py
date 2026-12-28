@@ -18,10 +18,14 @@ import z8asm  # noqa: E402
 from z8asm import Assembler  # noqa: E402
 from c900.machine import make_machine  # noqa: E402  (oracle repo on path)
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -33,6 +37,8 @@ def check(label, cond, detail=''):
 BANNER = b'\r\nCommodore C900 diagnostics V1.0 (6/14/85)\r\n'  # leading CRLF [C: real-ROM SCC transcript]
 
 
+# Assemble the ROM. The second result is the address of disk_boot, which
+# the test uses as the point to stop.
 def boot_s1_image():
     src = os.path.join(HERE, '..', 'src', 'rom', 'boot.asm')
     with open(src) as f:
@@ -49,6 +55,8 @@ def test_s1_banner():
     board.reset(rom_image=img)
     check('S1: reset FCW from PSA', cpu.fcw == 0xC000, hex(cpu.fcw))
     check('S1: reset PC from PSA', cpu.pc == 0x20, hex(cpu.pc))
+    # One turn is one CPU instruction. The limit only ends a run that
+    # hangs.
     for _ in range(300000):
         board.step()
         if cpu.pc == park:                   # reached disk_boot (S3)
@@ -59,6 +67,8 @@ def test_s1_banner():
           tx.startswith(BANNER), repr(tx[:60]))
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     test_s1_banner()
     print('test_boot_s1: %d pass, %d fail' % (PASS[0], len(FAILURES)))

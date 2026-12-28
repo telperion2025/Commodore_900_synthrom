@@ -26,6 +26,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mkpetscii  # noqa: E402
 
 
+# Read the source, assemble it, and write the image and, if asked for, the
+# two halves for the EPROMs. Returns the exit code: 1 for an error in the
+# source.
 def main():
     ap = argparse.ArgumentParser(prog='assemble.py')
     ap.add_argument('src')
@@ -38,6 +41,9 @@ def main():
     args = ap.parse_args()
     with open(args.src) as f:
         source = f.read()
+    # The variant is made in the source text: two generated blocks are
+    # replaced before the assembler sees them. boot.asm itself does not
+    # change.
     if args.petscii:
         source = mkpetscii.petscii_source(source)
     a = z8asm.Assembler()

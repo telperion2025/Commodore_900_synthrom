@@ -33,6 +33,8 @@ kit = z8asm._load_kit()
 from c900.machine import make_machine  # noqa: E402
 from c900.storage.hdc import HardDiskController  # noqa: E402
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
@@ -40,6 +42,8 @@ KERNEL_ENTRY_PC = 0x300000
 # first seg-0x30 pcs of the real-ROM kernel run [C: pc trace]
 KERNEL_PATH_HEAD = [0x300000, 0x300004, 0x30085C]
 
+# The blocks of the kernel file, in the order in which the ROM reads them.
+# Block 1242 is the list of indirect blocks and therefore comes first.
 CHAIN = ([1242] + list(range(1234, 1242)) + [1243, 1232]
          + list(range(1244, 1354)))
 EXPECTED_LOG = ([('fd', 0x08, 2, 1, 0x080400),
@@ -50,6 +54,8 @@ EXPECTED_LOG = ([('fd', 0x08, 2, 1, 0x080400),
                 + [('hd', 0x08, lba, 1, 0x080400) for lba in CHAIN])
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -58,6 +64,8 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
+# Collect the first three addresses that the CPU visits in the kernel. If
+# they are right, the entry point is in the right place in memory.
 def test_s4():
     src = os.path.join(HERE, '..', 'src', 'rom', 'boot.asm')
     with open(src) as f:
@@ -99,6 +107,8 @@ def test_s4():
           str([hex(p) for p in seg30_pcs]))
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     test_s4()
     print('test_boot_s4: %d pass, %d fail' % (PASS[0], len(FAILURES)))

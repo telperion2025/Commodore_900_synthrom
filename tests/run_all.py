@@ -27,6 +27,9 @@ import test_boot_s15  # noqa: E402
 import test_petscii  # noqa: E402
 
 
+# Run every suite, even after a failure. The return codes are joined with
+# OR, so one failure is enough for a nonzero exit code. There is no suite
+# s6.
 def main():
     rc = test_assembler.run()
     rc |= test_disasm.run()

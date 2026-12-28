@@ -17,7 +17,9 @@ below; gated in test_boot_s5 / test_boot_s8].  If a future kernel, disk or
 config reads anything else, those gates fail.
 """
 
-PB_SIZE = 0x182C
+PB_SIZE = 0x182C  # bytes in the parameter block
+# The two groups at the ends are the pointer at the start of the block and
+# the boot-info record that it points to.
 KERNEL_READ = frozenset(list(range(0x0000, 0x0004))
                         + list(range(0x1400, 0x1402))
                         + list(range(0x17F0, 0x1802)))
@@ -33,6 +35,7 @@ def compare(syn, real, lo=0x80000, top=0x180000):
     phys lo.  n_zeroed counts template bytes the synth ROM leaves zero."""
     pb = pb_phys(top) - lo
     bad = zeroed = 0
+    # s is the byte of this ROM and r the byte of the original.
     for i, (s, r) in enumerate(zip(syn, real)):
         if s == r:
             continue
@@ -54,6 +57,9 @@ def kernel_read_first(cpu, board, top=0x180000, max_steps=30_000_000):
     lo = pb_phys(top)
     hi = lo + PB_SIZE
     first = {}
+    # Replace the two access methods of the memory class for a while. The
+    # first access to each offset is noted, and only its direction counts.
+    # The original methods come back at the end, also after an error.
     get0, set0 = cls.__getitem__, cls.__setitem__
 
     def get(self, k):

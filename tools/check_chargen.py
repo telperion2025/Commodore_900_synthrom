@@ -40,6 +40,7 @@ GEOMETRIC = (set([0x20, 0x40, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
 LOWER_GEOMETRIC = (GEOMETRIC - {0x5F, 0x69, 0x7A}) | {0x5E}
 
 
+# Compare both sets with the reference and print the codes that are equal.
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument('--chargen', required=True)
@@ -49,16 +50,20 @@ def main(argv):
     except OSError as e:
         print('setup: %s' % e)
         return 2
+    # Without the exact file the result would mean nothing.
     if hashlib.md5(ref).hexdigest() != C64_MD5 or len(ref) != 4096:
         print('setup: chargen pin mismatch')
         return 2
-    (upper, _), (lower, _) = mkpetscii.sets()
+    (upper, _), (lower, _) = mkpetscii.sets()  # the names are not needed
     findings = 0
     geo = 0
     for s, (glyphs, geom) in enumerate(((upper, GEOMETRIC),
                                         (lower, LOWER_GEOMETRIC))):
         same = []
         for c in range(128):
+            # The character ROM has 256 glyphs of 8 bytes for each set. The
+            # first 128 are the normal ones and the rest are the same in
+            # reverse.
             r = list(ref[s * 2048 + c * 8: s * 2048 + c * 8 + 8])
             if glyphs[c] == r:
                 if c in geom:

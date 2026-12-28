@@ -38,6 +38,8 @@ ROM_LO = os.path.join(ROM_DIR, 'EPROM_C_900_boot-L_V_1.0.bin')
 ROM_HI = os.path.join(ROM_DIR, 'EPROM_C_900_boot-H_V_1.0.bin')
 IMAGE = os.path.join(ORACLE, 'assets', 'Coherent.0.7.3.Vol1.Hi.Res.bin')
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
@@ -53,6 +55,8 @@ NOFILE_TAIL = ('file not found\r\n\r\ncannot boot!\r\n'
 BOOT_MSG = 'Automatic boot in progress\r\n'
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -61,6 +65,8 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
+# Copy of the Coherent disk, changed by the function given. The caller
+# deletes the file.
 def make_image(mutate):
     with open(IMAGE, 'rb') as f:
         img = bytearray(f.read())
@@ -71,10 +77,12 @@ def make_image(mutate):
     return path
 
 
-def zero_root(img):
+def zero_root(img):  # block 25 holds the root directory
     img[25 * 0x200:26 * 0x200] = bytes(0x200)
 
 
+# Boot one of the two ROMs with the given disks. It ends at the entry of
+# the kernel or after maxsteps. floppy None means an empty drive.
 def boot_once(floppy, hd, real, maxsteps):
     kw = dict(config='server', hd_image=hd)
     if floppy is not None:
@@ -97,6 +105,8 @@ def boot_once(floppy, hd, real, maxsteps):
 
 
 def test_s10():
+    # The original EPROMs are not in the repository. Without them the
+    # comparison is skipped, and only the fixed expectations are checked.
     have_roms = os.path.exists(ROM_LO) and os.path.exists(ROM_HI)
     fd_nodir = make_image(zero_root)
     hd_nodir = make_image(zero_root)
@@ -139,6 +149,8 @@ def test_s10():
         os.unlink(hd_nodir)
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     test_s10()
     print('test_boot_s10: %d pass, %d fail' % (PASS[0], len(FAILURES)))

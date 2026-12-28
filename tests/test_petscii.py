@@ -33,10 +33,14 @@ import mkpetscii  # noqa: E402
 import test_boot_s14 as s14  # noqa: E402
 from z8asm import Assembler  # noqa: E402
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -45,6 +49,7 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
+# Assemble one of the two variants. Returns the image and the labels.
 def build(petscii):
     with open(os.path.join(ROOT, 'src', 'rom', 'boot.asm')) as f:
         src = f.read()
@@ -54,6 +59,7 @@ def build(petscii):
     return a.assemble(src), a.labels
 
 
+# Checks on the bytes of the two images. No machine is started.
 def test_table(img, labels, pimg, plabels):
     with open(mkpetscii.ASM) as f:
         text = f.read()
@@ -84,12 +90,15 @@ def test_table(img, labels, pimg, plabels):
     check('PETSCII build: 95 records tagged (code<<8)|0x10', tags)
 
 
+# The 22 lines of one character cell in the hi-res video memory.
 def cell(vram, r, col):
     base = 0x1200 + r * 0x1000 + col * 2
     return [(vram[base + s * 0x80] << 8) | vram[base + s * 0x80 + 1]
             for s in range(22)]
 
 
+# Boot the PETSCII build and compare all cells below the text with glyphs
+# that the generator computes on its own.
 def test_hires(pimg):
     board, cpu, rows = s14.boot('hires', pimg, False)
     check('PETSCII hires: reaches the automatic-boot line',
@@ -103,7 +112,7 @@ def test_hires(pimg):
     for r in range(8, 24):
         for col in range(64):
             got = cell(vram, r, col)
-            exp = [0] * 22
+            exp = [0] * 22  # blank unless the cell belongs to a grid
             for s, first in ((upper, 8), (lower, 40)):
                 if first <= col < first + 16:
                     code = (r - 8) * 16 + (col - first)
@@ -124,6 +133,8 @@ def test_lores(img, pimg):
           prows == drows)
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     img, labels = build(False)
     pimg, plabels = build(True)

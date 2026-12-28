@@ -36,12 +36,16 @@ ROM_HI = os.path.join(ROM_DIR, 'EPROM_C_900_boot-H_V_1.0.bin')
 IMAGE = os.path.join(ORACLE, 'assets', 'Coherent.0.7.3.Vol1.Hi.Res.bin')
 
 NEW_ROOT = 2313
-ROOT_SLOT = 2 * 0x200 + 64 + 13      # inode 2, slot 0 (u16 LE)
+ROOT_SLOT = 2 * 0x200 + 64 + 13      # inode 2, slot 0 (u16 LE)  # its place on the disk
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -50,6 +54,9 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
+# Copy of the Coherent disk with the root directory at the new block.
+# Returns the old block number and the name of the file, which the caller
+# deletes.
 def moved_root_image():
     with open(IMAGE, 'rb') as f:
         img = bytearray(f.read())
@@ -65,6 +72,7 @@ def moved_root_image():
     return old, path
 
 
+# Boot one of the two ROMs up to the entry of the kernel.
 def boot_once(floppy, hd, real, maxsteps):
     kw = dict(config='server', hd_image=hd)
     if floppy is not None:
@@ -87,6 +95,8 @@ def boot_once(floppy, hd, real, maxsteps):
 
 
 def test_s15():
+    # The original EPROMs are not in the repository. Without them the
+    # comparison is skipped, and only the fixed expectations are checked.
     have_roms = os.path.exists(ROM_LO) and os.path.exists(ROM_HI)
     old, moved = moved_root_image()
     check('S15: stock root dir is at lba 25', old == 25, str(old))
@@ -113,6 +123,8 @@ def test_s15():
         os.unlink(moved)
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     test_s15()
     print('test_boot_s15: %d pass, %d fail' % (PASS[0], len(FAILURES)))

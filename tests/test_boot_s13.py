@@ -54,12 +54,16 @@ HIGH = os.path.join(ORACLE, 'assets', 'Coherent.0.7.3.Vol1.Hi.Res.bin')
 
 PB = 0x17E400                 # seg-1 param block at 1 MB
 SEG31 = 0x8E000               # seg-0x31 load base
-CH_B = 0
+CH_B = 0  # index of the serial channel with the terminal
 
+# Results of this file. The count is in a list so that check can change it
+# without a global statement.
 PASS = [0]
 FAILURES = []
 
 
+# Record one result. A failure is printed at once, and "detail" shows the
+# value that was found.
 def check(label, cond, detail=''):
     if cond:
         PASS[0] += 1
@@ -68,7 +72,7 @@ def check(label, cond, detail=''):
         print('FAIL: %s %s' % (label, detail))
 
 
-def u16le(b, o):
+def u16le(b, o):  # 16-bit number, low byte first
     return b[o] | (b[o + 1] << 8)
 
 
@@ -79,6 +83,7 @@ def model(path):
 
     def sec(lba):
         return d[lba * 512:(lba + 1) * 512]
+    # Find the kernel's inode in the root directory, as the ROM does.
     root = sec(25)
     ino = 0
     for o in range(0, 512, 16):
@@ -87,11 +92,14 @@ def model(path):
             break
     isec = 2 + (ino - 1) // 8
     inode = sec(isec)[((ino - 1) % 8) * 64:][:64]
+    # Ten direct blocks and one indirect block, three bytes each.
     slots = [(inode[12 + 3 * i] << 16) | u16le(inode, 13 + 3 * i)
              for i in range(11)]
     ind = sec(slots[10])
     ient = [(u16le(ind, 4 * j) << 16) | u16le(ind, 4 * j + 2)
             for j in range(128)]
+    # The first block starts with the header of the kernel file. B is where
+    # the second part begins, and R is the length of that part.
     hdr = sec(slots[0])
     b = u16le(hdr, 0x0A)
     r = (u16le(hdr, 0x16) + u16le(hdr, 0x1A)) & 0xFFFF
@@ -114,6 +122,8 @@ def model(path):
                 hdr1e=u16le(hdr, 0x1E))
 
 
+# Run one of the two ROMs up to the entry of the kernel, with the image in
+# the floppy drive and on the hard disk.
 def boot(image, real, maxsteps=30_000_000):
     if real:
         cpu, bus, board = make_machine(config='lores', hd_image=image,
@@ -133,6 +143,7 @@ def boot(image, real, maxsteps=30_000_000):
     return cpu, bus, board
 
 
+# What the later checks need: address, disk log, serial text and RAM.
 def snapshot(cpu, bus, board):
     hdc = [d for d in bus.devices.values()
            if isinstance(d, HardDiskController)][0]
@@ -141,8 +152,9 @@ def snapshot(cpu, bus, board):
     return cpu.pc, list(hdc.command_log), board.scc_console.text(), ram
 
 
+# Compare the state at the kernel entry with the model.
 def check_entry(tag, m, spc, slog, ram):
-    def at(phys, n=1):
+    def at(phys, n=1):  # n bytes of RAM at a physical address
         o = phys - 0x80000
         return ram[o:o + n]
     check('S13 %s: synth kernel entry at 0x300000' % tag, spc == 0x300000,
@@ -161,6 +173,8 @@ def check_entry(tag, m, spc, slog, ram):
         blk = disk[lba * 512:(lba + 1) * 512]
         for i in range(0x200):
             ff = f + i
+            # Not loaded: the file header, what lies past the end, and the
+            # part that the ROM's read buffer covered.
             if ff < 0 or ff >= size or 0x1D0 <= ff < 0x600:
                 continue
             dest = 0x80000 + ff if ff < b else SEG31 + (ff - b)
@@ -177,7 +191,7 @@ def check_entry(tag, m, spc, slog, ram):
           'first diff at %r' % next((i for i in range(138)
                                      if tvals[i] != m['table'][i]), None))
 
-    def w(off):
+    def w(off):  # word at an offset in the parameter block
         return int.from_bytes(at(PB + off, 2), 'big')
     last = m['reads'][-1]
     check('S13 %s: pb+0x1162 = last lba read' % tag, w(0x1162) == last,
@@ -194,6 +208,8 @@ def check_entry(tag, m, spc, slog, ram):
 
 
 def test_s13():
+    # The original EPROMs are not in the repository. Without them the
+    # comparison is skipped, and only the fixed expectations are checked.
     have_roms = os.path.exists(ROM_LO) and os.path.exists(ROM_HI)
     # entry-state pins on BOTH Vol1 disks (Hi.Res has direct-slot holes,
     # Low.Res has none): the same structural walk must fit both
@@ -261,6 +277,8 @@ def test_s13():
               logged and b'Coherent login: root' in tx, repr(tx[-60:]))
 
 
+# Run the tests of this file and print the summary. Returns 1 for a
+# failure, which run_all.py turns into its exit code.
 def run():
     test_s13()
     print('test_boot_s13: %d pass, %d fail' % (PASS[0], len(FAILURES)))

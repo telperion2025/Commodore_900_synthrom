@@ -42,8 +42,8 @@ ROOT = os.path.join(HERE, '..')
 SRC = os.path.join(ROOT, 'src', 'petscii', 'glyphs.txt')
 ASM = os.path.join(ROOT, 'src', 'rom', 'boot.asm')
 
-PETSCII_BASE = 0x2E00
-FONT_BASE = 0x5000
+PETSCII_BASE = 0x2E00  # address of the table in the ROM
+FONT_BASE = 0x5000  # hi-res font, as in mkfont.py
 REC = 66
 ROWS = 22
 BEGIN = '; ---- BEGIN GENERATED PETSCII (tools/mkpetscii.py --write; do not edit) ----'
@@ -58,6 +58,10 @@ def parse(path=SRC):
     sec = None
     cur = None
     with open(path, encoding='ascii') as f:
+        # A line is one of four things: a comment, a section name in
+        # brackets, a row of eight "#" and "." characters, or a line with a
+        # code and a name that starts a new glyph. A row can begin with "#"
+        # like a comment, so the length and the characters decide.
         for n, line in enumerate(f, 1):
             line = line.rstrip('\n')
             if not line.strip() or (line.startswith('#')
@@ -93,6 +97,9 @@ def sets(secs=None):
         raise SystemExit('[upper] lacks codes %s' % missing)
     upper = [list(up[c][1]) for c in range(128)]
     names = [up[c][0] for c in range(128)]
+    # The second set starts as a copy of the first. The [lower] section
+    # replaces the glyphs that differ, and the capital letters move up by
+    # 0x40.
     lower = [list(g) for g in upper]
     lnames = list(names)
     for c, (name, rows) in secs.get('lower', {}).items():
@@ -104,6 +111,9 @@ def sets(secs=None):
     return (upper, names), (lower, lnames)
 
 
+# Text of the block for boot.asm: the two sets, the flag for the PETSCII
+# build, and two small tables that spare the ROM a multiplication and a
+# loop for every line it draws.
 def table_block(petscii_build=False):
     (upper, names), (lower, lnames) = sets()
     out = [BEGIN,
@@ -131,6 +141,7 @@ def table_block(petscii_build=False):
     return '\n'.join(out) + '\n'
 
 
+# Make a 16-bit word from a byte, with every pixel twice as wide.
 def double(b):
     w = 0
     for i in range(8):
@@ -144,6 +155,8 @@ def stretch(rows):
     return [double(rows[s * 8 // ROWS]) for s in range(ROWS)]
 
 
+# ASCII code to screen code in the lower/upper-case set. Codes that are
+# missing here have no PETSCII form and come from the [ascii] section.
 ASCII_TO_LOWER_SET = {}
 for _c in range(0x20, 0x40):
     ASCII_TO_LOWER_SET[_c] = _c                 # space .. ?
@@ -175,6 +188,8 @@ def console_glyphs():
     return g
 
 
+# Text of the hi-res font block for the PETSCII build. It takes the place
+# of the block that mkfont.py makes, with the same layout.
 def console_block():
     g = console_glyphs()
     out = [FONT_BEGIN,
@@ -189,7 +204,7 @@ def console_block():
     for c in range(0x20, 0x7F):
         words = [0] * 33
         words[4] = (c << 8) | 0x0010
-        words[9:9 + ROWS] = [w >> 1 for w in stretch(g[c])]
+        words[9:9 + ROWS] = [w >> 1 for w in stretch(g[c])]  # one pixel to the right
         data = []
         for w in words:
             data += [w >> 8, w & 0xFF]
@@ -202,6 +217,7 @@ def console_block():
     return '\n'.join(out) + '\n'
 
 
+# Replace the text from one marker line to the other. Both must be there.
 def splice(text, begin, end, block):
     a = text.index(begin)
     b = text.index(end, a) + len(end) + 1

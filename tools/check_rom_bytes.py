@@ -56,6 +56,9 @@ ALLOW = {
 HEX2 = re.compile(rb'0x([0-9a-fA-F]{1,2})(?![0-9a-fA-F])')
 
 
+# Read the two EPROM files and join them to the image the CPU sees. A file
+# with another checksum is refused, because the pins name one exact
+# version.
 def load_real(rom_dir):
     lo = open(os.path.join(rom_dir, LO_NAME), 'rb').read()
     hi = open(os.path.join(rom_dir, HI_NAME), 'rb').read()
@@ -68,6 +71,9 @@ def load_real(rom_dir):
     return bytes(img)
 
 
+# Finds runs of bytes that also occur in the EPROM image. Every piece of
+# MIN_RUN bytes of the image goes into a dictionary once, so a lookup for
+# each position of the tested data is enough.
 class Index:
     def __init__(self, real):
         self.real = real
@@ -78,6 +84,7 @@ class Index:
     def runs(self, data):
         """Yield (offset, length, real_offset) of maximal shared runs."""
         real, i, n = self.real, 0, len(data)
+        # At each position take the longest match, then go on behind it.
         while i <= n - MIN_RUN:
             hits = self.k.get(bytes(data[i:i + MIN_RUN]))
             if not hits:
@@ -95,6 +102,8 @@ class Index:
             i += best[0]
 
 
+# True if a shared run is worth reporting. Long rows of zeros and plain
+# text are left out, for the reasons in the text at the top.
 def significant(chunk):
     if sum(1 for b in chunk if b) < MIN_NONZERO:
         return False
@@ -103,11 +112,13 @@ def significant(chunk):
     return True
 
 
+# Check the assembled ROM. A run inside an allowed table is skipped only if
+# it lies in the table completely.
 def scan_image(idx, img, labels, name='<assembled image>'):
     allow = []
-    for name, (size, _) in ALLOW.items():
-        if name in labels:
-            allow.append((labels[name], labels[name] + size))
+    for label, (size, _) in ALLOW.items():
+        if label in labels:
+            allow.append((labels[label], labels[label] + size))
     out = []
     for i, n, j in idx.runs(img):
         if not significant(img[i:i + n]):
@@ -118,6 +129,8 @@ def scan_image(idx, img, labels, name='<assembled image>'):
     return out
 
 
+# Check one file twice: as it is, and as the bytes that its hex numbers
+# would give. The second test finds data that was typed into a source file.
 def scan_blob(idx, name, data):
     out = []
     for i, n, j in idx.runs(data):
@@ -130,6 +143,7 @@ def scan_blob(idx, name, data):
     return out
 
 
+# Assemble boot.asm in this process and return the image and the labels.
 def assemble(petscii=False):
     import z8asm
     a = z8asm.Assembler()
@@ -143,11 +157,12 @@ def assemble(petscii=False):
     return img, dict(a.labels)
 
 
-def git(*args):
+def git(*args):  # output of a git command, as bytes
     return subprocess.run(['git', '-C', ROOT] + list(args),
                           capture_output=True, check=True).stdout
 
 
+# Name and content of every file in the current checkout that git knows.
 def tracked():
     for p in git('ls-files', '-z').split(b'\0'):
         if p:
@@ -157,11 +172,13 @@ def tracked():
                     yield p.decode(), f.read()
 
 
+# The same for every version of every file that any branch or tag can
+# reach.
 def history():
     seen = set()
     for line in git('rev-list', '--all', '--objects').decode().splitlines():
         sha, _, path = line.partition(' ')
-        if sha in seen or not path:
+        if sha in seen or not path:  # commits have no path
             continue
         seen.add(sha)
         if git('cat-file', '-t', sha).strip() != b'blob':
@@ -207,6 +224,8 @@ def main():
         return 2
     idx = Index(load_real(args.rom_dir))
     img, labels = assemble()
+    # The self-test runs first when asked for. A checker that cannot find
+    # planted data would also report "clean" for a bad tree.
     rc = 0
     if args.self_test and not self_test(idx, img, labels):
         rc = 1
