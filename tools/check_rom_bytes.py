@@ -116,9 +116,9 @@ def significant(chunk):
 # it lies in the table completely.
 def scan_image(idx, img, labels, name='<assembled image>'):
     allow = []
-    for name, (size, _) in ALLOW.items():
-        if name in labels:
-            allow.append((labels[name], labels[name] + size))
+    for label, (size, _) in ALLOW.items():
+        if label in labels:
+            allow.append((labels[label], labels[label] + size))
     out = []
     for i, n, j in idx.runs(img):
         if not significant(img[i:i + n]):

@@ -470,12 +470,14 @@ def _encode(kit, handler, ops, labels, instr_addr):
             target = _resolve(op.expr, labels)
             dsp = (target - (instr_addr + 2 * _instr_size(kit, handler,
                                                          ops, labels))) // 2
-            # The check below allows only half of what the CPU can reach:
-            # 64 words for the 8-bit form instead of 128. This is safe but
-            # strict, and it is why the ROM uses jp in some loops where jr
-            # would do.
+            # calr counts the other way round: its field is taken off the
+            # address [C: z8001_impl2 i_calr].
+            if tok == 'dsp12':
+                dsp = -dsp
+            # Signed fields: jr reaches from 128 words back to 127 forward,
+            # calr from 2047 back to 2048 forward.
             limit = 0x80 if tok == 'dsp8' else 0x800
-            if not (-limit // 2 <= dsp < limit // 2):
+            if not (-limit <= dsp < limit):
                 raise AsmError('displacement out of range: %d' % dsp)
             fields['dsp'] = dsp & (0xFF if tok == 'dsp8' else 0xFFF)
         elif tok == 'dsp16':
@@ -649,7 +651,7 @@ class Assembler:
                 mnem, _, optext = ln.text.partition(' ')
                 mnem = mnem.lower()
                 ops = [_parse_operand(o) for o in _split_operands(optext)]
-                if mnem in ('jr', 'djnz'):
+                if mnem in ('jr', 'calr', 'djnz'):
                     ops = [Dsp(o.expr) if isinstance(o, Addr) else o
                            for o in ops]
                 if mnem in _IO_MNEMS:

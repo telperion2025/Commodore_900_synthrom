@@ -619,7 +619,7 @@ ientry_save:  ; copy one word at a time
         ld @r2, r6              ; cell SIZE
         pop r3, @r14
         pop r2, @r14
-        jp AL, dslot_next       ; slot[0] body > 64 words: needs dsp16
+        jp AL, dslot_next       ; slot[0] body > 64 words: jr would reach too
 dslot_hole:
         call f_skip             ; zero slot: f += 0x200, nothing read
         jp AL, dslot_next
@@ -627,7 +627,7 @@ dslot_norm:
         call copy_block
 dslot_next:
         dec r11, #1
-        jp NE, dslot_loop      ; loop body > 64 words: needs dsp16
+        jp NE, dslot_loop      ; loop body > 64 words: jr would reach too
         ; indirect list: 128 canonical longs (high word first, each word
         ; LE); the lba is the low word at entry+2.  Entry j is file
         ; block 10+j, so f keeps advancing by 0x200 per entry, holes
@@ -666,7 +666,7 @@ ind_read:
         call copy_block
 ind_next:
         dec r10, #1
-        jp NE, ind_loop         ; loop body > 64 words: needs dsp16
+        jp NE, ind_loop         ; loop body > 64 words: jr would reach too
 ind_done:
         ; finalize: 0x80000..0x805FF = zeros (entry area + the 0x080400
         ; read buffer tail 0x805D0..0x805FF), then entry block -> 0x7FFD0

@@ -52,6 +52,16 @@ def test_encode_vectors():
     # jr is next-PC-relative [C: _ops.py ZE_cccc_dsp8]: self-loop = dsp -1
     check('jr AL,. self-loop', words[4:5] == [0xE8FF], '%04X' % words[4])
 
+    # the longest jumps that fit into the field, both ways
+    words, _ = asm_words('jr AL, far\n' + 'nop\n' * 127 + 'far: nop\n')
+    check('jr 127 words forward', words[0] == 0xE87F, '%04X' % words[0])
+    words, _ = asm_words('back: nop\n' + 'nop\n' * 126 + 'jr AL, back\n')
+    check('jr 128 words back', words[127] == 0xE880, '%04X' % words[127])
+    # the calr field is subtracted from the pc [C: i_calr]
+    words, _ = asm_words('calr far\nnop\nfar: calr far\n')
+    check('calr one word forward', words[0] == 0xDFFF, '%04X' % words[0])
+    check('calr to itself', words[2] == 0xD001, '%04X' % words[2])
+
     # cross-check against the kit kernel itself [C: conformance suite]
     words, _ = asm_words('add r4, @r2\n')
     check('add rd,@rs matches kit asm()',
@@ -156,6 +166,10 @@ def test_error_laws():
             check(label, True)
     expect_error('unknown mnemonic raises', 'frobnicate r0\n')
     expect_error('bad form raises', 'ld r0\n')
+    expect_error('jr too far forward raises',
+                 'jr AL, far\n' + 'nop\n' * 128 + 'far: nop\n')
+    expect_error('jr too far back raises',
+                 'back: nop\n' + 'nop\n' * 127 + 'jr AL, back\n')
     expect_error('overflow raises', 'org 0x7FF0\ndw 0,0,0,0,0,0,0,0,0\n')
     # an org that lands inside earlier output must not silently
     # overwrite it (the ROM's fixed-address data blocks once clobbered
